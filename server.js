@@ -23,6 +23,7 @@ const { generateStatsHTML, generatePrivacyHTML, generateErrorHTML } = require('.
 const { builder, manifest, getSubtitle, subtitlesHandler, generateDynamicSubtitle, _test } = require('./addon');
 const generateLandingHTML = require('./landingTemplate');
 const { parseLangCode } = require('./languages');
+const { fetchSubDLDualSubtitles } = require('./lib/subdlProvider');
 
 // Configuration
 const PORT = process.env.PORT || 7000;
@@ -708,12 +709,29 @@ app.get('/api/get-srt', async (req, res) => {
       }
     }
 
-    const srt = await generateDynamicSubtitle(
+    let srt = await generateDynamicSubtitle(
       type, imdbId, season, episode, 'ara', 'ind', 'dummyMain', 'dummyTrans'
     );
 
+    // Multi-source fallback: If OpenSubtitles is missing either language, query SubDL
     if (!srt) {
-      return res.status(404).send('No subtitles could be aligned or found on OpenSubtitles.');
+      debugServer.log(`OpenSubtitles has no matches for ${imdbId}, querying SubDL...`);
+      const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode);
+      if (subdlRes) {
+        const parsedAra = _test.parseSrt(subdlRes.arabicText);
+        const parsedInd = _test.parseSrt(subdlRes.indonesianText);
+        if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
+          const merged = _test.mergeSubtitles(parsedAra, parsedInd, { mainLang: 'ara', transLang: 'ind' });
+          if (merged && merged.length > 0) {
+            srt = _test.formatSrt(merged);
+            debugServer.log(`Generated dual subtitles via SubDL fallback (${merged.length} cues)`);
+          }
+        }
+      }
+    }
+
+    if (!srt) {
+      return res.status(404).send('No subtitles could be aligned or found on OpenSubtitles or SubDL.');
     }
 
     const filePrefix = type === 'series' ? `${titleName}_S${String(season).padStart(2,'0')}E${String(episode).padStart(2,'0')}` : titleName;
