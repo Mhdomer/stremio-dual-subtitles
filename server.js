@@ -317,13 +317,20 @@ app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:t
   debugServer.log(`Dynamic subtitle request: ${type}/${imdbId} ${mainLang}+${transLang}`);
   
   try {
-    const content = await generateDynamicSubtitle(
+    let content = await generateDynamicSubtitle(
       type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId, videoParams
     );
     
     if (!content) {
       debugServer.warn('Could not generate dynamic subtitle');
       return res.status(404).send('Subtitle generation failed');
+    }
+
+    if (req.query && req.query.offset) {
+      const offsetMs = parseFloat(req.query.offset) * 1000;
+      if (!isNaN(offsetMs) && offsetMs !== 0) {
+        content = shiftSrt(content, offsetMs);
+      }
     }
     
     trackSubtitleServed();
@@ -462,6 +469,38 @@ function fetchJson(url) {
   });
 }
 
+function shiftSrt(srtText, offsetMs) {
+  if (!srtText || !offsetMs || isNaN(offsetMs)) return srtText;
+
+  function parseTimeToMs(str) {
+    const parts = str.trim().replace('.', ',').split(':');
+    const secParts = parts[2].split(',');
+    const h = parseInt(parts[0], 10) || 0;
+    const m = parseInt(parts[1], 10) || 0;
+    const s = parseInt(secParts[0], 10) || 0;
+    const ms = parseInt(secParts[1], 10) || 0;
+    return h * 3600000 + m * 60000 + s * 1000 + ms;
+  }
+
+  function msToSrtTime(ms) {
+    if (ms < 0) ms = 0;
+    const h = Math.floor(ms / 3600000);
+    ms %= 3600000;
+    const m = Math.floor(ms / 60000);
+    ms %= 60000;
+    const s = Math.floor(ms / 1000);
+    const millis = ms % 1000;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(millis).padStart(3, '0')}`;
+  }
+
+  const timeRegex = /(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})/g;
+  return srtText.replace(timeRegex, (match, startStr, endStr) => {
+    const newStart = msToSrtTime(parseTimeToMs(startStr) + offsetMs);
+    const newEnd = msToSrtTime(parseTimeToMs(endStr) + offsetMs);
+    return `${newStart} --> ${newEnd}`;
+  });
+}
+
 // Web downloader page for iPad and mobile browsers
 app.get('/download', (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -528,6 +567,10 @@ app.get('/download', (req, res) => {
             <input type="number" name="e" value="1" min="1">
           </div>
         </div>
+        <div class="group">
+          <label>Offset / Delay in Seconds (Optional, e.g. 15 or -2.5)</label>
+          <input type="number" step="0.1" name="offset" value="0" placeholder="0 (e.g. 15 for Crunchyroll/Toei intro)">
+        </div>
         <button type="submit" class="submit-btn">Download Dual Sub (.srt)</button>
       </form>
     </div>
@@ -546,6 +589,10 @@ app.get('/download', (req, res) => {
         <div class="group">
           <label>2. Indonesian Subtitle File (.srt or .vtt)</label>
           <input type="file" id="indonesianFile" accept=".srt,.vtt,.txt" required>
+        </div>
+        <div class="group">
+          <label>Offset / Delay in Seconds (Optional, e.g. 15 or -2.5)</label>
+          <input type="number" step="0.1" id="mergeOffset" value="0" placeholder="0 (e.g. 15 for Crunchyroll/Toei intro)">
         </div>
         <button type="submit" id="mergeSubmitBtn" class="submit-btn">Align, Merge & Download (.srt)</button>
         <div id="statusMsg" class="status-msg"></div>
@@ -611,10 +658,12 @@ app.get('/download', (req, res) => {
         const arabicText = await readFileText(fileAra);
         const indonesianText = await readFileText(fileInd);
 
+        const offset = parseFloat(document.getElementById('mergeOffset').value || 0);
+
         const resp = await fetch('/api/merge-raw', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ arabicText, indonesianText, titleName: title })
+          body: JSON.stringify({ arabicText, indonesianText, titleName: title, offset })
         });
 
         if (!resp.ok) {
@@ -649,7 +698,7 @@ app.get('/download', (req, res) => {
 // Raw file merge endpoint for custom uploaded subtitles
 app.post('/api/merge-raw', (req, res) => {
   try {
-    const { arabicText, indonesianText, titleName } = req.body;
+    const { arabicText, indonesianText, titleName, offset } = req.body;
     if (!arabicText || !indonesianText) {
       return res.status(400).send('Both Arabic and Indonesian subtitle files are required.');
     }
@@ -669,7 +718,12 @@ app.post('/api/merge-raw', (req, res) => {
       return res.status(400).send('Failed to align and merge subtitle timestamps.');
     }
 
-    const srt = _test.formatSrt(merged);
+    let srt = _test.formatSrt(merged);
+    const offsetMs = parseFloat(offset || 0) * 1000;
+    if (!isNaN(offsetMs) && offsetMs !== 0) {
+      srt = shiftSrt(srt, offsetMs);
+    }
+
     const safeTitle = (titleName || 'DualSub').replace(/[^a-zA-Z0-9_\-\. ]/g, '_');
     const filename = `${safeTitle}.ara.ind.srt`;
 
@@ -687,6 +741,7 @@ app.get('/api/get-srt', async (req, res) => {
   const type = req.query.type === 'series' ? 'series' : 'movie';
   const season = req.query.s || (type === 'series' ? '1' : null);
   const episode = req.query.e || (type === 'series' ? '1' : null);
+  const offset = parseFloat(req.query.offset || 0);
   
   if (!query) {
     return res.status(400).send('Query parameter "q" is required');
@@ -732,6 +787,10 @@ app.get('/api/get-srt', async (req, res) => {
 
     if (!srt) {
       return res.status(404).send('No subtitles could be aligned or found on OpenSubtitles or SubDL.');
+    }
+
+    if (!isNaN(offset) && offset !== 0) {
+      srt = shiftSrt(srt, offset * 1000);
     }
 
     const filePrefix = type === 'series' ? `${titleName}_S${String(season).padStart(2,'0')}E${String(episode).padStart(2,'0')}` : titleName;
