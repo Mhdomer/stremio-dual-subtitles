@@ -28,6 +28,12 @@ const {
   getLanguageAliases
 } = require('./encoding');
 
+const {
+  selectEpisodeEntry,
+  calculateReleaseScore,
+  tryHybridMerge
+} = require('./lib/subdlProvider');
+
 let passed = 0;
 let failed = 0;
 
@@ -890,13 +896,120 @@ test('alignAndMatch: piecewise-drifted track matches better with local offsets e
   );
 });
 
-// ============================================================================
-// RESULTS
-// ============================================================================
-console.log('\n========================================');
-console.log(`  Results: ${passed} passed, ${failed} failed`);
-console.log('========================================\n');
+console.log('\n--- subdlProvider ---');
 
-if (failed > 0) {
-  process.exit(1);
+test('selectEpisodeEntry: picks exact episode from multi-episode season pack', () => {
+  const entries = [
+    { entryName: '__MACOSX/._Show.S01E05.srt', isDirectory: false },
+    { entryName: 'Show.S01E01.1080p.WEB.srt', isDirectory: false },
+    { entryName: 'Show.S01E02.1080p.WEB.srt', isDirectory: false },
+    { entryName: 'Show.S01E05.1080p.WEB.srt', isDirectory: false }
+  ];
+  const picked = selectEpisodeEntry(entries, 1, 5);
+  assert.ok(picked);
+  assert.strictEqual(picked.entryName, 'Show.S01E05.1080p.WEB.srt');
+});
+
+test('selectEpisodeEntry: matches 1x05 and E05 naming formats', () => {
+  const entries = [
+    { entryName: 'Show.1x04.srt', isDirectory: false },
+    { entryName: 'Show.1x05.srt', isDirectory: false }
+  ];
+  assert.strictEqual(selectEpisodeEntry(entries, 1, 5).entryName, 'Show.1x05.srt');
+
+  const epOnly = [
+    { entryName: 'Episode 03.srt', isDirectory: false },
+    { entryName: 'Episode 05.srt', isDirectory: false }
+  ];
+  assert.strictEqual(selectEpisodeEntry(epOnly, 2, 5).entryName, 'Episode 05.srt');
+});
+
+test('selectEpisodeEntry: returns null when multi-file pack lacks target episode', () => {
+  const entries = [
+    { entryName: 'Show.S01E01.srt', isDirectory: false },
+    { entryName: 'Show.S01E02.srt', isDirectory: false }
+  ];
+  assert.strictEqual(selectEpisodeEntry(entries, 1, 9), null);
+});
+
+test('selectEpisodeEntry: respects strictEpisodeMatch on single-file archives', () => {
+  const entries = [{ entryName: 'generic_subtitle.srt', isDirectory: false }];
+  assert.strictEqual(selectEpisodeEntry(entries, 1, 5, false).entryName, 'generic_subtitle.srt');
+  assert.strictEqual(selectEpisodeEntry(entries, 1, 5, true), null);
+});
+
+test('calculateReleaseScore: separates BluRay and WEB-DL variants', () => {
+  const blurayRel = 'Movie.2024.1080p.BluRay.x264.YIFY';
+  const webRel = 'Movie.2024.1080p.WEB-DL.DDP5.1';
+  assert.ok(
+    calculateReleaseScore(webRel, 'webdl webrip web') >
+    calculateReleaseScore(blurayRel, 'webdl webrip web'),
+    'WEB-DL hint must rank WEB-DL release above BluRay'
+  );
+  assert.ok(
+    calculateReleaseScore(blurayRel, 'bluray bdrip brrip remux') >
+    calculateReleaseScore(webRel, 'bluray bdrip brrip remux'),
+    'BluRay hint must rank BluRay release above WEB-DL'
+  );
+});
+
+async function runAsyncTests() {
+  async function asyncTest(name, fn) {
+    try {
+      await fn();
+      passed++;
+      console.log(`  PASS  ${name}`);
+    } catch (err) {
+      failed++;
+      console.error(`  FAIL  ${name}`);
+      console.error(`        ${err.message}`);
+    }
+  }
+
+  await asyncTest('tryHybridMerge: pairs SubDL Arabic with OpenSubtitles Indonesian', async () => {
+    const arSrt = [
+      '1', '00:00:01,000 --> 00:00:03,000', 'مرحبا يا صديقي كيف حالك اليوم في هذا الفيلم الرائع', '',
+      '2', '00:00:04,000 --> 00:00:06,000', 'نحن نشاهد هذا الفيلم معا الآن بترجمة مزدوجة', ''
+    ].join('\n');
+    const idSrt = [
+      '1', '00:00:01,200 --> 00:00:03,200', 'Halo temanku apa kabar kamu hari ini dan ini bagus sekali', '',
+      '2', '00:00:04,200 --> 00:00:06,200', 'Kita menonton film ini bersama sekarang karena ini seru', ''
+    ].join('\n');
+
+    const mockAddon = {
+      _test: { parseSrt, mergeSubtitles, formatSrt },
+      fetchAllSubtitles: async () => [{ id: 'os-ind-1', url: 'https://example.test/ind.srt', lang: 'ind' }],
+      filterSubtitlesByLanguage: (all, lang) => lang === 'ind' ? all : [],
+      fetchSubtitleContent: async () => idSrt
+    };
+
+    const res = await tryHybridMerge({
+      imdbId: '0816692',
+      type: 'movie',
+      season: null,
+      episode: null,
+      releaseHint: '',
+      minMatchRate: 0.50,
+      arabicSubs: [{ url: '/ar.zip', release_name: 'Interstellar.BluRay' }],
+      indonesianSubs: [],
+      getParsed: async () => ({ text: arSrt, parsed: parseSrt(arSrt) }),
+      addon: mockAddon,
+      videoParams: {}
+    });
+
+    assert.ok(res, 'hybrid result should not be null');
+    assert.strictEqual(res.hybrid, true);
+    assert.ok(res.mergedSrt && res.mergedSrt.includes('مرحبا') && res.mergedSrt.includes('Halo'));
+    assert.ok(res.matchRate >= 0.5);
+  });
+
+  console.log('\n========================================');
+  console.log(`  Results: ${passed} passed, ${failed} failed`);
+  console.log('========================================\n');
+
+  if (failed > 0) {
+    process.exit(1);
+  }
 }
+
+runAsyncTests();

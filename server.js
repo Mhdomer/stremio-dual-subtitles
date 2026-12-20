@@ -21,7 +21,7 @@ const {
   getPublicStats 
 } = require('./lib/analytics');
 const { generateStatsHTML, generatePrivacyHTML, generateErrorHTML } = require('./lib/templates');
-const { builder, manifest, getSubtitle, subtitlesHandler, generateDynamicSubtitle, _test } = require('./addon');
+const { builder, manifest, getSubtitle, storeSubtitle, subtitlesHandler, generateDynamicSubtitle, _test } = require('./addon');
 const generateLandingHTML = require('./landingTemplate');
 const { parseLangCode } = require('./languages');
 const { fetchSubDLDualSubtitles } = require('./lib/subdlProvider');
@@ -301,6 +301,56 @@ app.get('/subtitles/:filename', (req, res) => {
   res.send(content);
 });
 
+async function resolveSubDLWithCache({
+  type,
+  imdbId,
+  season = null,
+  episode = null,
+  releaseHint = '',
+  variant = 'auto',
+  videoParams = {}
+}) {
+  const cleanId = String(imdbId).replace(/^tt/, '');
+  const normHint = (releaseHint || '').toLowerCase().trim();
+  const cacheKey = `subdl_${type}_${cleanId}_${season || '0'}_${episode || '0'}_${variant}_${normHint}`;
+  const cached = getSubtitle(cacheKey);
+  if (cached) {
+    debugServer.log(`SubDL cache hit: ${cacheKey}`);
+    return { srt: cached, provider: 'subdl-cache' };
+  }
+
+  const subdlRes = await fetchSubDLDualSubtitles(
+    cleanId,
+    type,
+    season,
+    episode,
+    releaseHint,
+    0.50,
+    { allowHybrid: true, videoParams }
+  );
+
+  if (!subdlRes) return null;
+
+  let srt = subdlRes.mergedSrt || null;
+  if (!srt && subdlRes.arabicText && subdlRes.indonesianText) {
+    const parsedAra = _test.parseSrt(subdlRes.arabicText);
+    const parsedInd = _test.parseSrt(subdlRes.indonesianText);
+    if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
+      const merged = _test.mergeSubtitles(parsedAra, parsedInd, { mainLang: 'ara', transLang: 'ind' });
+      if (merged && merged.length > 0) {
+        srt = _test.formatSrt(merged);
+      }
+    }
+  }
+
+  if (!srt) return null;
+
+  storeSubtitle(cacheKey, srt);
+  const provider = subdlRes.hybrid ? 'subdl-hybrid' : 'subdl';
+  debugServer.log(`Generated dual subtitles via ${provider} (${subdlRes.arRelease} + ${subdlRes.idRelease})`);
+  return { srt, provider };
+}
+
 // Dynamic subtitle generation (serverless-compatible)
 // URL format: /subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:transSubId.srt
 app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:transSubId.srt', async (req, res) => {
@@ -319,23 +369,44 @@ app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:t
   
   try {
     let content = null;
+    let provider = 'opensubtitles';
     const normSeason = season && season !== '0' && season !== 'null' ? season : null;
     const normEpisode = episode && episode !== '0' && episode !== 'null' ? episode : null;
+    const forceOpenSubtitles = typeof mainSubId === 'string' && mainSubId.startsWith('os_');
 
-    if (mainLang === 'ara' && transLang === 'ind') {
-      const subdlRes = await fetchSubDLDualSubtitles(
-        imdbId, type, normSeason, normEpisode, videoParams.filename || ''
-      );
-      if (subdlRes && subdlRes.mergedSrt) {
-        content = subdlRes.mergedSrt;
-        debugServer.log(`Generated dual subtitles via SubDL primary (${subdlRes.arRelease} + ${subdlRes.idRelease})`);
+    if (mainLang === 'ara' && transLang === 'ind' && !forceOpenSubtitles) {
+      let variant = 'auto';
+      let releaseHint = videoParams.filename || '';
+
+      if (mainSubId === 'subdl' && transSubId === 'bluray') {
+        variant = 'bluray';
+        releaseHint = 'bluray bdrip brrip remux';
+      } else if (mainSubId === 'subdl' && transSubId === 'web') {
+        variant = 'web';
+        releaseHint = 'webdl webrip web';
+      }
+
+      const subdlHit = await resolveSubDLWithCache({
+        type,
+        imdbId,
+        season: normSeason,
+        episode: normEpisode,
+        releaseHint,
+        variant,
+        videoParams
+      });
+      if (subdlHit && subdlHit.srt) {
+        content = subdlHit.srt;
+        provider = subdlHit.provider;
       }
     }
 
     if (!content) {
+      const osMainId = forceOpenSubtitles ? mainSubId.slice(3) : mainSubId;
       content = await generateDynamicSubtitle(
-        type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId, videoParams
+        type, imdbId, season, episode, mainLang, transLang, osMainId, transSubId, videoParams
       );
+      provider = 'opensubtitles';
     }
     
     if (!content) {
@@ -353,6 +424,7 @@ app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:t
     trackSubtitleServed();
 
     res.setHeader('Content-Type', 'text/srt; charset=utf-8');
+    res.setHeader('X-DualSub-Provider', provider);
     // s-maxage tells Vercel's edge to cache for 6h; stale-while-revalidate
     // lets a stale copy serve while we regenerate in the background.
     // The function only runs again every 6h per (URL, edge node), which
@@ -783,23 +855,19 @@ app.get('/api/get-srt', async (req, res) => {
 
     const releaseHint = (req.query.release || req.query.hint || '').trim();
     let srt = null;
+    let provider = 'opensubtitles';
 
-    const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint);
-    if (subdlRes) {
-      if (subdlRes.mergedSrt) {
-        srt = subdlRes.mergedSrt;
-        debugServer.log(`Generated dual subtitles via SubDL primary`);
-      } else {
-        const parsedAra = _test.parseSrt(subdlRes.arabicText);
-        const parsedInd = _test.parseSrt(subdlRes.indonesianText);
-        if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
-          const merged = _test.mergeSubtitles(parsedAra, parsedInd, { mainLang: 'ara', transLang: 'ind' });
-          if (merged && merged.length > 0) {
-            srt = _test.formatSrt(merged);
-            debugServer.log(`Generated dual subtitles via SubDL primary (${merged.length} cues)`);
-          }
-        }
-      }
+    const subdlHit = await resolveSubDLWithCache({
+      type,
+      imdbId,
+      season,
+      episode,
+      releaseHint,
+      variant: 'api'
+    });
+    if (subdlHit && subdlHit.srt) {
+      srt = subdlHit.srt;
+      provider = subdlHit.provider;
     }
 
     if (!srt) {
@@ -807,6 +875,7 @@ app.get('/api/get-srt', async (req, res) => {
       srt = await generateDynamicSubtitle(
         type, imdbId, season, episode, 'ara', 'ind', 'dummyMain', 'dummyTrans'
       );
+      provider = 'opensubtitles';
     }
 
     if (!srt) {
@@ -821,6 +890,7 @@ app.get('/api/get-srt', async (req, res) => {
     const filename = `${filePrefix.replace(/[^a-zA-Z0-9_\-\. ]/g, '_')}.ara.ind.srt`;
 
     res.setHeader('Content-Type', 'text/srt; charset=utf-8');
+    res.setHeader('X-DualSub-Provider', provider);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(srt);
   } catch (err) {

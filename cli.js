@@ -283,7 +283,8 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
           srt = subdlRes.mergedSrt;
           rawAr = subdlRes.arabicText;
           rawId = subdlRes.indonesianText;
-          providerSource = `SubDL [${subdlRes.arRelease}] + [${subdlRes.idRelease}] (Match Rate: ${(subdlRes.matchRate * 100).toFixed(1)}%)`;
+          const sourceLabel = subdlRes.hybrid ? 'Hybrid SubDL+OpenSubtitles' : 'SubDL';
+          providerSource = `${sourceLabel} [${subdlRes.arRelease}] + [${subdlRes.idRelease}] (Match Rate: ${(subdlRes.matchRate * 100).toFixed(1)}%)`;
         }
       } catch (subdlErr) {
         console.warn('SubDL primary search note:', subdlErr.message);

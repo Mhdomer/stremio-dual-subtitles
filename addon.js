@@ -803,64 +803,90 @@ async function subtitlesHandler({ type, id, extra, config }) {
       videoHash: extra?.videoHash
     };
     const videoQuery = serializeVideoParams(videoParams);
+    const querySuffix = videoQuery ? `?${videoQuery}` : '';
+    const isSubDLPair = mainLang === 'ara' && transLang === 'ind';
+    const finalSubtitles = [];
 
-    // Fetch all subtitles
+    if (isSubDLPair) {
+      const basePrefix = [type, imdbId, season || '0', episode || '0', mainLang, transLang].join('/');
+      finalSubtitles.push(
+        {
+          id: 'dual-subdl-auto',
+          url: `{{ADDON_URL}}/subs/${basePrefix}/subdl/auto.srt${querySuffix}`,
+          lang: mainLang,
+          SubtitlesName: 'Dual (ARA+IND) - SubDL Auto (Best Match)'
+        },
+        {
+          id: 'dual-subdl-bluray',
+          url: `{{ADDON_URL}}/subs/${basePrefix}/subdl/bluray.srt${querySuffix}`,
+          lang: mainLang,
+          SubtitlesName: 'Dual (ARA+IND) - SubDL BluRay'
+        },
+        {
+          id: 'dual-subdl-web',
+          url: `{{ADDON_URL}}/subs/${basePrefix}/subdl/web.srt${querySuffix}`,
+          lang: mainLang,
+          SubtitlesName: 'Dual (ARA+IND) - SubDL WEB-DL'
+        }
+      );
+    }
+
+    // Fetch OpenSubtitles candidates (primary for non-ara+ind, fallback track for ara+ind)
     debugServer.log('Fetching subtitles from OpenSubtitles...');
-    const allSubtitles = await fetchAllSubtitles(imdbId, type, season, episode, videoParams);
+    let allSubtitles = null;
+    try {
+      allSubtitles = await fetchAllSubtitles(imdbId, type, season, episode, videoParams);
+    } catch (osErr) {
+      debugServer.warn('OpenSubtitles lookup failed:', sanitizeForLogging(osErr.message));
+    }
 
-    if (!allSubtitles) {
+    if (allSubtitles) {
+      debugServer.log(`Found ${allSubtitles.length} total subtitles`);
+      const candidatePairs = generateCandidatePairs(allSubtitles, mainLang, transLang);
+
+      if (candidatePairs.length > 0) {
+        debugServer.log(
+          `Built ${candidatePairs.length} candidate pair(s); ` +
+          `same-group: ${candidatePairs.filter(p => p.sameGroup).length}`
+        );
+
+        const best = candidatePairs[0];
+        const mainIdParam = isSubDLPair ? `os_${best.main.id}` : best.main.id;
+        const dynamicParams = [
+          type,
+          imdbId,
+          season || '0',
+          episode || '0',
+          mainLang,
+          transLang,
+          mainIdParam,
+          best.trans.id
+        ].join('/');
+
+        finalSubtitles.push({
+          id: `dual-${best.main.id}-${best.trans.id}`,
+          url: `{{ADDON_URL}}/subs/${dynamicParams}.srt${querySuffix}`,
+          lang: mainLang,
+          SubtitlesName: isSubDLPair
+            ? 'Dual (ARA+IND) - OpenSubtitles Fallback'
+            : `Dual (${mainLang.toUpperCase()}+${transLang.toUpperCase()}) - ` +
+              `${getLanguageName(mainLang)} + ${getLanguageName(transLang)}`
+        });
+
+        debugServer.log(
+          `Selected pair (no merge): main=${best.main.id} trans=${best.trans.id} ` +
+          `source=${best.source} sameGroup=${best.sameGroup}`
+        );
+      } else {
+        debugServer.warn(`No ${mainLang}/${transLang} OpenSubtitles candidate pairs available`);
+      }
+    } else if (!isSubDLPair) {
       debugServer.warn('No subtitles found');
-      return { subtitles: [] };
     }
 
-    debugServer.log(`Found ${allSubtitles.length} total subtitles`);
-
-    // Build the ordered list of (main, trans) candidates. Same-`g`
-    // (same release) pairs come first; this is our biggest single
-    // accuracy win on titles like Sopranos S01E03.
-    const candidatePairs = generateCandidatePairs(allSubtitles, mainLang, transLang);
-
-    if (candidatePairs.length === 0) {
-      debugServer.warn(`No ${mainLang}/${transLang} candidate pairs available`);
+    if (finalSubtitles.length === 0) {
       return { subtitles: [] };
     }
-
-    debugServer.log(
-      `Built ${candidatePairs.length} candidate pair(s); ` +
-      `same-group: ${candidatePairs.filter(p => p.sameGroup).length}`
-    );
-
-    // CPU-cheap path: do NOT fetch / parse / merge here. Just publish
-    // the URL of the best-ranked pair. The actual download + alignment
-    // happens once, on demand, when Stremio fetches the .srt URL. This
-    // halves Vercel Active CPU per dual-subtitle request, since the old
-    // code ran the entire pipeline twice (once here for nothing).
-    const best = candidatePairs[0];
-
-    const dynamicParams = [
-      type,
-      imdbId,
-      season || '0',
-      episode || '0',
-      mainLang,
-      transLang,
-      best.main.id,
-      best.trans.id
-    ].join('/');
-
-    const finalSubtitles = [{
-      id: `dual-${best.main.id}-${best.trans.id}`,
-      url: `{{ADDON_URL}}/subs/${dynamicParams}.srt${videoQuery ? `?${videoQuery}` : ''}`,
-      lang: mainLang,
-      SubtitlesName:
-        `Dual (${mainLang.toUpperCase()}+${transLang.toUpperCase()}) - ` +
-        `${getLanguageName(mainLang)} + ${getLanguageName(transLang)}`
-    }];
-
-    debugServer.log(
-      `Selected pair (no merge): main=${best.main.id} trans=${best.trans.id} ` +
-      `source=${best.source} sameGroup=${best.sameGroup}`
-    );
 
     return {
       subtitles: finalSubtitles,
@@ -984,9 +1010,13 @@ module.exports = {
   builder,
   manifest,
   getSubtitle,
+  storeSubtitle,
   subtitleCache,
   subtitlesHandler,
   generateDynamicSubtitle,
+  fetchAllSubtitles,
+  filterSubtitlesByLanguage,
+  fetchSubtitleContent,
   // Exported for testing
   _test: {
     parseTimeToMs,
