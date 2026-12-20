@@ -6,6 +6,7 @@
  */
 
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const https = require('https');
 const express = require('express');
 const compression = require('compression');
@@ -317,9 +318,25 @@ app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:t
   debugServer.log(`Dynamic subtitle request: ${type}/${imdbId} ${mainLang}+${transLang}`);
   
   try {
-    let content = await generateDynamicSubtitle(
-      type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId, videoParams
-    );
+    let content = null;
+    const normSeason = season && season !== '0' && season !== 'null' ? season : null;
+    const normEpisode = episode && episode !== '0' && episode !== 'null' ? episode : null;
+
+    if (mainLang === 'ara' && transLang === 'ind') {
+      const subdlRes = await fetchSubDLDualSubtitles(
+        imdbId, type, normSeason, normEpisode, videoParams.filename || ''
+      );
+      if (subdlRes && subdlRes.mergedSrt) {
+        content = subdlRes.mergedSrt;
+        debugServer.log(`Generated dual subtitles via SubDL primary (${subdlRes.arRelease} + ${subdlRes.idRelease})`);
+      }
+    }
+
+    if (!content) {
+      content = await generateDynamicSubtitle(
+        type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId, videoParams
+      );
+    }
     
     if (!content) {
       debugServer.warn('Could not generate dynamic subtitle');
@@ -764,29 +781,36 @@ app.get('/api/get-srt', async (req, res) => {
       }
     }
 
-    let srt = await generateDynamicSubtitle(
-      type, imdbId, season, episode, 'ara', 'ind', 'dummyMain', 'dummyTrans'
-    );
+    const releaseHint = (req.query.release || req.query.hint || '').trim();
+    let srt = null;
 
-    // Multi-source fallback: If OpenSubtitles is missing either language, query SubDL
-    if (!srt) {
-      debugServer.log(`OpenSubtitles has no matches for ${imdbId}, querying SubDL...`);
-      const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode);
-      if (subdlRes) {
+    const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint);
+    if (subdlRes) {
+      if (subdlRes.mergedSrt) {
+        srt = subdlRes.mergedSrt;
+        debugServer.log(`Generated dual subtitles via SubDL primary`);
+      } else {
         const parsedAra = _test.parseSrt(subdlRes.arabicText);
         const parsedInd = _test.parseSrt(subdlRes.indonesianText);
         if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
           const merged = _test.mergeSubtitles(parsedAra, parsedInd, { mainLang: 'ara', transLang: 'ind' });
           if (merged && merged.length > 0) {
             srt = _test.formatSrt(merged);
-            debugServer.log(`Generated dual subtitles via SubDL fallback (${merged.length} cues)`);
+            debugServer.log(`Generated dual subtitles via SubDL primary (${merged.length} cues)`);
           }
         }
       }
     }
 
     if (!srt) {
-      return res.status(404).send('No subtitles could be aligned or found on OpenSubtitles or SubDL.');
+      debugServer.log(`SubDL has no matches for ${imdbId}, falling back to OpenSubtitles...`);
+      srt = await generateDynamicSubtitle(
+        type, imdbId, season, episode, 'ara', 'ind', 'dummyMain', 'dummyTrans'
+      );
+    }
+
+    if (!srt) {
+      return res.status(404).send('No subtitles could be aligned or found on SubDL or OpenSubtitles.');
     }
 
     if (!isNaN(offset) && offset !== 0) {

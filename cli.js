@@ -7,11 +7,14 @@ const { execSync } = require('child_process');
 
 // Determine dual-subtitles repo path dynamically across CachyOS and Debian
 const candidatePaths = [
-  '/mnt/data/github repos/stremio-dual-subtitles-master',
+  __dirname,
+  '/mnt/data/Projects/stremio-dual-subtitles',
   '/home/mhdomar/stremio-dual-subtitles-master',
   path.join(__dirname, '..')
 ];
 const repoPath = candidatePaths.find(p => fs.existsSync(path.join(p, 'addon.js'))) || candidatePaths[0];
+
+require('dotenv').config({ path: path.join(repoPath, '.env') });
 
 const { generateDynamicSubtitle, _test } = require(path.join(repoPath, 'addon.js'));
 const { fetchSubDLDualSubtitles } = require(path.join(repoPath, 'lib/subdlProvider.js'));
@@ -269,11 +272,13 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
     let rawAr = null;
     let rawId = null;
 
-    // 1. If releaseHint is provided or preferred, search SubDL first
-    if (releaseHint) {
+    // 1. Always query SubDL as primary provider for ara+ind (with or without releaseHint)
+    if (primaryLang === 'ara' && secondaryLang === 'ind') {
       try {
-        console.log(`Matching release "${releaseHint}" on SubDL...`);
-        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, 0.50);
+        const hintLabel = releaseHint ? ` with hint "${releaseHint}"` : '';
+        console.log(`Querying SubDL primary provider${hintLabel}...`);
+        const minRate = releaseHint ? 0.50 : 0.40;
+        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, minRate);
         if (subdlRes && subdlRes.mergedSrt) {
           srt = subdlRes.mergedSrt;
           rawAr = subdlRes.arabicText;
@@ -285,9 +290,9 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
       }
     }
 
-    // 2. Query OpenSubtitles if not already matched
+    // 2. Fallback to OpenSubtitles if SubDL has no match or fails
     if (!srt || srt.trim().length === 0) {
-      console.log('Querying OpenSubtitles streams and checking dialogue alignment...');
+      console.log('SubDL returned no match. Falling back to OpenSubtitles...');
       srt = await generateDynamicSubtitle(
         type,
         imdbId,
@@ -299,23 +304,7 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
         'dummyTrans'
       );
       if (srt && srt.trim().length > 0) {
-        providerSource = 'OpenSubtitles';
-      }
-    }
-
-    // 3. Fallback to SubDL without strict hint if OpenSubtitles produced nothing
-    if (!srt || srt.trim().length === 0) {
-      console.log('OpenSubtitles has no tracks. Querying SubDL fallback pool...');
-      try {
-        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint || '', 0.40);
-        if (subdlRes && subdlRes.mergedSrt) {
-          srt = subdlRes.mergedSrt;
-          rawAr = subdlRes.arabicText;
-          rawId = subdlRes.indonesianText;
-          providerSource = `SubDL Fallback [${subdlRes.arRelease}] + [${subdlRes.idRelease}] (Match Rate: ${(subdlRes.matchRate * 100).toFixed(1)}%)`;
-        }
-      } catch (subdlErr) {
-        console.warn('SubDL fallback error:', subdlErr.message);
+        providerSource = 'OpenSubtitles (Fallback)';
       }
     }
 
