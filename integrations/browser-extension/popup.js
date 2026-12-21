@@ -1,6 +1,6 @@
 'use strict';
 
-const DEFAULT_SERVER = 'https://cashyos.taileb2005.ts.net:7443';
+const DEFAULT_SERVER = 'https://stremio-dual-subtitles-one.vercel.app';
 
 const el = {
   serverUrl: document.getElementById('serverUrl'),
