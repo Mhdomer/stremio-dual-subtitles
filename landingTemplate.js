@@ -1129,6 +1129,15 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
           </svg>
           Install to Stremio
         </button>
+
+        <button type="button" class="btn btn-secondary" onclick="installAddonWeb()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          Install in Stremio Web
+        </button>
         
         <button type="button" class="btn btn-secondary" onclick="copyManifestUrl()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1462,10 +1471,15 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
     document.getElementById('transLang').addEventListener('change', updatePreview);
     updatePreview();
     
+    function extractLangCode(val) {
+      const m = String(val || '').match(/\\[([^\\]]+)\\]/);
+      return m ? m[1] : val;
+    }
+
     function getConfigUrl() {
-      const main = encodeURIComponent(document.getElementById('mainLang').value);
-      const trans = encodeURIComponent(document.getElementById('transLang').value);
-      return BASE_URL + '/' + main + '|' + trans + '/manifest.json';
+      const mainCode = extractLangCode(document.getElementById('mainLang').value);
+      const transCode = extractLangCode(document.getElementById('transLang').value);
+      return BASE_URL + '/' + encodeURIComponent(mainCode + '|' + transCode) + '/manifest.json';
     }
     
     function showToast(msg) {
@@ -1492,6 +1506,19 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
       
       const url = getConfigUrl();
       window.location.href = 'stremio://' + url.replace(/^https?:\\/\\//, '');
+    }
+
+    function installAddonWeb() {
+      const main = document.getElementById('mainLang').value;
+      const trans = document.getElementById('transLang').value;
+
+      if (main === trans) {
+        showToast('Please select two different languages!');
+        return;
+      }
+
+      const url = getConfigUrl();
+      window.open('https://web.stremio.com/#/addons?addon=' + encodeURIComponent(url), '_blank', 'noopener');
     }
     
     function copyManifestUrl() {
