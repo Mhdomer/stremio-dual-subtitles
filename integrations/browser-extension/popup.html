@@ -14,12 +14,12 @@
 
     <div class="field">
       <label for="serverUrl">DualSub Server URL</label>
-      <input id="serverUrl" type="url" placeholder="https://your-server.vercel.app">
+      <input id="serverUrl" type="url" placeholder="https://stremio-dual-subtitles-one.vercel.app">
     </div>
 
     <div class="field">
       <label for="query">Title or IMDb ID</label>
-      <input id="query" type="text" placeholder="e.g. Interstellar or tt0816692">
+      <input id="query" type="text" placeholder="e.g. One Piece, Interstellar, or tt0388629">
     </div>
 
     <div class="row">
@@ -70,8 +70,20 @@
         <button id="toggleBtn" class="btn btn-secondary grow" type="button">Toggle Show/Hide</button>
         <button id="clearBtn" class="btn btn-secondary grow" type="button">Clear</button>
       </div>
+    </section>
 
-      <p class="hint">Hotkeys on video: Alt+[ (-0.5s), Alt+] (+0.5s), Alt+0 (reset), Alt+\ (toggle)</p>
+    <section class="controls">
+      <div class="control-row">
+        <span class="label-inline">Watch Together Room</span>
+        <span id="roomBadge" class="room-badge hidden"></span>
+      </div>
+      <div class="row">
+        <input id="roomCode" type="text" maxlength="8" placeholder="Code (e.g. K7M2)" class="grow room-input">
+        <button id="createRoomBtn" class="btn btn-secondary" type="button">Create</button>
+        <button id="joinRoomBtn" class="btn btn-secondary" type="button">Join</button>
+        <button id="leaveRoomBtn" class="btn btn-secondary hidden" type="button">Leave</button>
+      </div>
+      <p class="hint">Syncs play/pause, seek, loaded subtitles, and offset between both browsers. Hotkeys: Alt+[ / Alt+] / Alt+0 / Alt+\</p>
     </section>
   </div>
 

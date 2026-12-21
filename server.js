@@ -26,6 +26,13 @@ const generateLandingHTML = require('./landingTemplate');
 const { parseLangCode } = require('./languages');
 const { fetchSubDLDualSubtitles } = require('./lib/subdlProvider');
 const { fetchSubSourceDualSubtitles } = require('./lib/subsourceProvider');
+const {
+  getSharedSubtitle,
+  setSharedSubtitle,
+  getRoomState,
+  setRoomState,
+  isEnabled: isRedisEnabled
+} = require('./lib/persistence');
 
 // Configuration
 const PORT = process.env.PORT || 7000;
@@ -321,6 +328,13 @@ async function resolveSubDLWithCache({
     return { srt: cached, provider: 'subdl-cache' };
   }
 
+  const sharedCached = await getSharedSubtitle(cacheKey);
+  if (sharedCached) {
+    storeSubtitle(cacheKey, sharedCached);
+    debugServer.log(`Shared Redis cache hit: ${cacheKey}`);
+    return { srt: sharedCached, provider: 'redis-cache' };
+  }
+
   // 1. Primary: SubDL (both languages)
   let chosen = await fetchSubDLDualSubtitles(
     cleanId,
@@ -378,6 +392,7 @@ async function resolveSubDLWithCache({
   if (!srt) return null;
 
   storeSubtitle(cacheKey, srt);
+  setSharedSubtitle(cacheKey, srt).catch(() => {});
   const provider = chosen.provider === 'subsource'
     ? 'subsource'
     : (chosen.hybrid ? 'subdl-hybrid' : 'subdl');
@@ -933,6 +948,97 @@ app.get('/api/get-srt', async (req, res) => {
     debugServer.error('api/get-srt error:', err.message);
     res.status(500).send('Error generating subtitle: ' + err.message);
   }
+});
+
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
+
+function generateRoomCode() {
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+  }
+  return code;
+}
+
+app.post('/api/room', async (req, res) => {
+  try {
+    let code = generateRoomCode();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const existing = await getRoomState(code);
+      if (!existing) break;
+      code = generateRoomCode();
+    }
+
+    const now = Date.now();
+    const state = {
+      code,
+      version: 1,
+      playing: false,
+      currentTime: 0,
+      offsetSec: 0,
+      subtitle: null,
+      updatedBy: req.body && req.body.clientId ? String(req.body.clientId).slice(0, 64) : 'host',
+      updatedAt: now
+    };
+    await setRoomState(code, state);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, code, state, serverTime: now, sharedRedis: isRedisEnabled() });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/room/:code', async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase().trim();
+  if (!ROOM_CODE_RE.test(code)) {
+    return res.status(400).json({ ok: false, error: 'Invalid room code' });
+  }
+  const state = await getRoomState(code);
+  res.setHeader('Cache-Control', 'no-store');
+  if (!state) {
+    return res.status(404).json({ ok: false, error: 'Room not found or expired' });
+  }
+  res.json({ ok: true, state, serverTime: Date.now() });
+});
+
+app.post('/api/room/:code', async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase().trim();
+  if (!ROOM_CODE_RE.test(code)) {
+    return res.status(400).json({ ok: false, error: 'Invalid room code' });
+  }
+
+  const existing = (await getRoomState(code)) || {
+    code,
+    version: 0,
+    playing: false,
+    currentTime: 0,
+    offsetSec: 0,
+    subtitle: null,
+    updatedBy: 'unknown',
+    updatedAt: Date.now()
+  };
+
+  const body = req.body || {};
+  const now = Date.now();
+  const next = {
+    code,
+    version: (existing.version || 0) + 1,
+    playing: typeof body.playing === 'boolean' ? body.playing : existing.playing,
+    currentTime: typeof body.currentTime === 'number' && isFinite(body.currentTime)
+      ? Math.max(0, body.currentTime)
+      : existing.currentTime,
+    offsetSec: typeof body.offsetSec === 'number' && isFinite(body.offsetSec)
+      ? Math.round(body.offsetSec * 10) / 10
+      : existing.offsetSec,
+    subtitle: body.subtitle !== undefined ? body.subtitle : existing.subtitle,
+    updatedBy: body.clientId ? String(body.clientId).slice(0, 64) : existing.updatedBy,
+    updatedAt: now
+  };
+
+  await setRoomState(code, next);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, state: next, serverTime: now });
 });
 
 // Default manifest (without config - redirects to configure)

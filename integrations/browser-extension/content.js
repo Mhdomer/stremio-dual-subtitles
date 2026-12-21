@@ -4,6 +4,8 @@
   if (window.__dualsubInjected) return;
   window.__dualsubInjected = true;
 
+  const clientId = 'c_' + Math.random().toString(36).slice(2, 10);
+
   const state = {
     cues: [],
     offsetSec: 0,
@@ -16,7 +18,20 @@
     toastEl: null,
     toastTimer: null,
     rafId: null,
-    lastCueIdx: -2
+    lastCueIdx: -2,
+    subtitleMeta: null
+  };
+
+  const room = {
+    active: false,
+    code: '',
+    serverUrl: '',
+    lastVersion: 0,
+    pollTimer: null,
+    suppressUntil: 0,
+    lastSubtitleKey: '',
+    boundVideo: null,
+    handlers: null
   };
 
   function parseTimeSec(raw) {
@@ -202,7 +217,7 @@
     clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => {
       if (state.toastEl) state.toastEl.style.display = 'none';
-    }, 1600);
+    }, 1800);
   }
 
   function findActiveCueIndex(timeSec) {
@@ -305,6 +320,178 @@
     if (state.secondaryEl) state.secondaryEl.style.display = 'none';
   }
 
+  // Watch-Together room sync helpers
+  function subtitleKeyOf(meta) {
+    if (!meta || !meta.query) return '';
+    return `${meta.query}|${meta.mediaType || 'movie'}|${meta.season || ''}|${meta.episode || ''}|${meta.releaseHint || ''}`;
+  }
+
+  function pushRoomState(extra = {}) {
+    if (!room.active || !room.code || !room.serverUrl) return;
+    const v = state.activeVideo || findBestVideo();
+    const payload = {
+      clientId,
+      offsetSec: state.offsetSec,
+      ...extra
+    };
+    if (v) {
+      payload.playing = !v.paused;
+      payload.currentTime = Number(v.currentTime || 0);
+    }
+    chrome.runtime.sendMessage(
+      { type: 'ROOM_PUSH', serverUrl: room.serverUrl, code: room.code, payload },
+      (res) => {
+        if (res && res.ok && res.state && res.state.version) {
+          room.lastVersion = Math.max(room.lastVersion, res.state.version);
+        }
+      }
+    );
+  }
+
+  function detachRoomVideoListeners() {
+    if (room.boundVideo && room.handlers) {
+      room.boundVideo.removeEventListener('play', room.handlers.onPlay);
+      room.boundVideo.removeEventListener('pause', room.handlers.onPause);
+      room.boundVideo.removeEventListener('seeked', room.handlers.onSeeked);
+    }
+    room.boundVideo = null;
+    room.handlers = null;
+  }
+
+  function attachRoomVideoListeners(video) {
+    if (!video || room.boundVideo === video) return;
+    detachRoomVideoListeners();
+    const pushIfUser = () => {
+      if (Date.now() < room.suppressUntil) return;
+      pushRoomState();
+    };
+    const handlers = {
+      onPlay: pushIfUser,
+      onPause: pushIfUser,
+      onSeeked: pushIfUser
+    };
+    video.addEventListener('play', handlers.onPlay);
+    video.addEventListener('pause', handlers.onPause);
+    video.addEventListener('seeked', handlers.onSeeked);
+    room.boundVideo = video;
+    room.handlers = handlers;
+  }
+
+  function applyRemoteRoomState(remote, serverTime) {
+    if (!remote || !remote.version || remote.version <= room.lastVersion) return;
+    room.lastVersion = remote.version;
+    if (remote.updatedBy === clientId) return;
+
+    const v = state.activeVideo || findBestVideo();
+    if (v) {
+      state.activeVideo = v;
+      attachRoomVideoListeners(v);
+
+      const elapsedSec = remote.playing && serverTime && remote.updatedAt
+        ? Math.max(0, (serverTime - remote.updatedAt) / 1000)
+        : 0;
+      const targetTime = Number(remote.currentTime || 0) + elapsedSec;
+
+      room.suppressUntil = Date.now() + 1300;
+      if (Math.abs((v.currentTime || 0) - targetTime) > 1.5) {
+        v.currentTime = targetTime;
+      }
+      if (remote.playing && v.paused) {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => showToast(`Room ${room.code}: click play to sync`));
+        }
+      } else if (!remote.playing && !v.paused) {
+        v.pause();
+      }
+    }
+
+    if (typeof remote.offsetSec === 'number' && remote.offsetSec !== state.offsetSec) {
+      state.offsetSec = remote.offsetSec;
+      state.lastCueIdx = -2;
+      showToast(`Room ${room.code} offset: ${state.offsetSec >= 0 ? '+' : ''}${state.offsetSec}s`);
+    }
+
+    const remoteSubKey = subtitleKeyOf(remote.subtitle);
+    if (remoteSubKey && remoteSubKey !== room.lastSubtitleKey) {
+      room.lastSubtitleKey = remoteSubKey;
+      state.subtitleMeta = remote.subtitle;
+      chrome.runtime.sendMessage(
+        {
+          type: 'FETCH_SRT',
+          serverUrl: room.serverUrl,
+          query: remote.subtitle.query,
+          mediaType: remote.subtitle.mediaType,
+          season: remote.subtitle.season,
+          episode: remote.subtitle.episode,
+          releaseHint: remote.subtitle.releaseHint || ''
+        },
+        (res) => {
+          if (res && res.ok && res.srt) {
+            const video = state.activeVideo || findBestVideo();
+            if (video) {
+              state.activeVideo = video;
+              state.cues = parseDualSrt(res.srt);
+              state.visible = true;
+              state.lastCueIdx = -2;
+              ensureOverlay();
+              applyFontSize();
+              startLoop();
+              showToast(`Room ${room.code}: auto-loaded dual subs (${state.cues.length} cues)`);
+            }
+          }
+        }
+      );
+    }
+  }
+
+  function startRoomSync(code, serverUrl) {
+    stopRoomSync();
+    room.active = true;
+    room.code = String(code || '').toUpperCase().trim();
+    room.serverUrl = String(serverUrl || '').replace(/\/+$/, '');
+    room.lastVersion = 0;
+
+    const v = state.activeVideo || findBestVideo();
+    if (v) {
+      state.activeVideo = v;
+      attachRoomVideoListeners(v);
+    }
+
+    showToast(`Watch Together: Room ${room.code} connected`);
+
+    const poll = () => {
+      if (!room.active) return;
+      const vid = state.activeVideo || findBestVideo();
+      if (vid && !room.boundVideo) {
+        state.activeVideo = vid;
+        attachRoomVideoListeners(vid);
+      }
+      chrome.runtime.sendMessage(
+        { type: 'ROOM_GET', serverUrl: room.serverUrl, code: room.code },
+        (res) => {
+          if (res && res.ok && res.state) {
+            applyRemoteRoomState(res.state, res.serverTime);
+          }
+        }
+      );
+    };
+
+    poll();
+    room.pollTimer = setInterval(poll, 1200);
+  }
+
+  function stopRoomSync() {
+    if (room.pollTimer) {
+      clearInterval(room.pollTimer);
+      room.pollTimer = null;
+    }
+    detachRoomVideoListeners();
+    room.active = false;
+    room.code = '';
+    room.lastVersion = 0;
+  }
+
   document.addEventListener('fullscreenchange', remountForFullscreen);
 
   document.addEventListener('keydown', (e) => {
@@ -314,16 +501,19 @@
       state.offsetSec = Math.round((state.offsetSec - 0.5) * 10) / 10;
       state.lastCueIdx = -2;
       showToast(`DualSub offset: ${state.offsetSec >= 0 ? '+' : ''}${state.offsetSec}s`);
+      pushRoomState();
     } else if (e.key === ']') {
       e.preventDefault();
       state.offsetSec = Math.round((state.offsetSec + 0.5) * 10) / 10;
       state.lastCueIdx = -2;
       showToast(`DualSub offset: ${state.offsetSec >= 0 ? '+' : ''}${state.offsetSec}s`);
+      pushRoomState();
     } else if (e.key === '0') {
       e.preventDefault();
       state.offsetSec = 0;
       state.lastCueIdx = -2;
       showToast('DualSub offset reset (0s)');
+      pushRoomState();
     } else if (e.key === '\\') {
       e.preventDefault();
       state.visible = !state.visible;
@@ -344,9 +534,10 @@
         cueCount: state.cues.length,
         offsetSec: state.offsetSec,
         fontSize: state.fontSize,
-        visible: state.visible
+        visible: state.visible,
+        roomCode: room.active ? room.code : ''
       };
-      if (hasVideo || state.cues.length > 0) {
+      if (hasVideo || state.cues.length > 0 || room.active) {
         sendResponse(payload);
         return false;
       }
@@ -372,19 +563,62 @@
       if (msg.fontSize) state.fontSize = Number(msg.fontSize);
       state.visible = true;
       state.lastCueIdx = -2;
+      if (msg.subtitleMeta) {
+        state.subtitleMeta = msg.subtitleMeta;
+        room.lastSubtitleKey = subtitleKeyOf(msg.subtitleMeta);
+      }
       ensureOverlay();
       applyFontSize();
       startLoop();
+      if (room.active && msg.subtitleMeta) {
+        attachRoomVideoListeners(video);
+        pushRoomState({ subtitle: msg.subtitleMeta });
+      }
       showToast(`DualSub loaded (${state.cues.length} cues)`);
       sendResponse({ ok: true, cueCount: state.cues.length });
+      return false;
+    }
+
+    if (msg.type === 'JOIN_ROOM') {
+      const video = findBestVideo();
+      if (!video) {
+        if (isTopFrame) {
+          setTimeout(() => sendResponse({ ok: false, error: 'Start/play the video first so the room can attach to the player.' }), 150);
+          return true;
+        }
+        return false;
+      }
+      state.activeVideo = video;
+      startRoomSync(msg.code, msg.serverUrl);
+      if (msg.pushInitial && state.subtitleMeta) {
+        pushRoomState({ subtitle: state.subtitleMeta });
+      } else if (msg.pushInitial) {
+        pushRoomState();
+      }
+      sendResponse({ ok: true, code: room.code });
+      return false;
+    }
+
+    if (msg.type === 'LEAVE_ROOM') {
+      if (room.active) {
+        stopRoomSync();
+        showToast('Watch Together: Left room');
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (isTopFrame) {
+        setTimeout(() => sendResponse({ ok: true }), 100);
+        return true;
+      }
       return false;
     }
 
     if (msg.type === 'SET_OFFSET') {
       state.offsetSec = Math.round(Number(msg.offsetSec || 0) * 10) / 10;
       state.lastCueIdx = -2;
-      if (state.cues.length > 0) {
+      if (state.cues.length > 0 || room.active) {
         showToast(`DualSub offset: ${state.offsetSec >= 0 ? '+' : ''}${state.offsetSec}s`);
+        pushRoomState();
         sendResponse({ ok: true, offsetSec: state.offsetSec });
         return false;
       }

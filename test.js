@@ -47,6 +47,15 @@ const {
   matchesEpisodeMeta
 } = require('./lib/subsourceProvider');
 
+const {
+  detectMediaFromPage
+} = require('./integrations/browser-extension/popup');
+
+const {
+  getRoomState,
+  setRoomState
+} = require('./lib/persistence');
+
 let passed = 0;
 let failed = 0;
 
@@ -1079,6 +1088,25 @@ test('subsourceProvider & subdlProvider: matches absolute anime episode numbers 
   assert.strictEqual(selectEpisodeEntry(animePack, null, 1180).entryName, '[Crunchyroll] One Piece - 1180.ass');
 });
 
+test('extension detectMediaFromPage: auto-detects WitAnime, HiAnime, Netflix, and Movies', () => {
+  assert.deepStrictEqual(
+    detectMediaFromPage('One Piece الحلقة 1180 - WitAnime', 'https://witanime.you/episode/one-piece-%D8%A7%D9%84%D8%AD%D9%84%D9%82%D8%A9-1180/'),
+    { title: 'One Piece', mediaType: 'series', season: '', episode: '1180' }
+  );
+  assert.deepStrictEqual(
+    detectMediaFromPage('Watch One Piece Episode 1180 Online - HiAnime', 'https://hianime.to/watch/one-piece-100'),
+    { title: 'One Piece', mediaType: 'series', season: '', episode: '1180' }
+  );
+  assert.deepStrictEqual(
+    detectMediaFromPage('Breaking Bad S01E05 - Netflix', 'https://www.netflix.com/watch/12345'),
+    { title: 'Breaking Bad', mediaType: 'series', season: '1', episode: '5' }
+  );
+  assert.deepStrictEqual(
+    detectMediaFromPage('Interstellar - Netflix', 'https://www.netflix.com/watch/99999'),
+    { title: 'Interstellar', mediaType: 'movie', season: '', episode: '' }
+  );
+});
+
 async function runAsyncTests() {
   async function asyncTest(name, fn) {
     try {
@@ -1127,6 +1155,13 @@ async function runAsyncTests() {
     assert.strictEqual(res.hybrid, true);
     assert.ok(res.mergedSrt && res.mergedSrt.includes('مرحبا') && res.mergedSrt.includes('Halo'));
     assert.ok(res.matchRate >= 0.5);
+  });
+
+  await asyncTest('persistence: Watch-Together room state roundtrips cleanly', async () => {
+    const sample = { code: 'TEST', version: 2, playing: true, currentTime: 42.5, offsetSec: 0.5 };
+    await setRoomState('TEST', sample, 60);
+    const loaded = await getRoomState('test');
+    assert.deepStrictEqual(loaded, sample);
   });
 
   console.log('\n========================================');
