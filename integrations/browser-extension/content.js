@@ -332,22 +332,35 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) return false;
 
+    const isTopFrame = window === window.top;
+    const hasVideo = Boolean(findBestVideo());
+
     if (msg.type === 'GET_STATE') {
-      const hasVideo = Boolean(findBestVideo());
-      sendResponse({
+      const payload = {
         hasVideo,
         cueCount: state.cues.length,
         offsetSec: state.offsetSec,
         fontSize: state.fontSize,
         visible: state.visible
-      });
+      };
+      if (hasVideo || state.cues.length > 0) {
+        sendResponse(payload);
+        return false;
+      }
+      if (isTopFrame) {
+        setTimeout(() => sendResponse(payload), 150);
+        return true;
+      }
       return false;
     }
 
     if (msg.type === 'LOAD_SRT') {
       const video = findBestVideo();
       if (!video) {
-        sendResponse({ ok: false, error: 'No HTML5 video found in this frame' });
+        if (isTopFrame) {
+          setTimeout(() => sendResponse({ ok: false, error: 'No HTML5 video found on this page' }), 150);
+          return true;
+        }
         return false;
       }
       state.activeVideo = video;
@@ -369,28 +382,49 @@
       state.lastCueIdx = -2;
       if (state.cues.length > 0) {
         showToast(`DualSub offset: ${state.offsetSec >= 0 ? '+' : ''}${state.offsetSec}s`);
+        sendResponse({ ok: true, offsetSec: state.offsetSec });
+        return false;
       }
-      sendResponse({ ok: true, offsetSec: state.offsetSec });
+      if (isTopFrame) {
+        setTimeout(() => sendResponse({ ok: true, offsetSec: state.offsetSec }), 100);
+        return true;
+      }
       return false;
     }
 
     if (msg.type === 'SET_FONT_SIZE') {
       state.fontSize = Number(msg.fontSize || 22);
       applyFontSize();
-      sendResponse({ ok: true });
+      if (hasVideo || state.cues.length > 0) {
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (isTopFrame) {
+        setTimeout(() => sendResponse({ ok: true }), 100);
+        return true;
+      }
       return false;
     }
 
     if (msg.type === 'TOGGLE_VISIBLE') {
       state.visible = !state.visible;
       state.lastCueIdx = -2;
-      sendResponse({ ok: true, visible: state.visible });
+      if (state.cues.length > 0) {
+        sendResponse({ ok: true, visible: state.visible });
+        return false;
+      }
+      if (isTopFrame) {
+        setTimeout(() => sendResponse({ ok: true, visible: state.visible }), 100);
+        return true;
+      }
       return false;
     }
 
     if (msg.type === 'CLEAR_SRT') {
       clearSubtitles();
-      sendResponse({ ok: true });
+      if (isTopFrame) {
+        sendResponse({ ok: true });
+      }
       return false;
     }
 
