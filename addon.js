@@ -520,7 +520,9 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
     matchThresholdMs = 1500,
     allowMultiTrans = true,
     enableOffset = true,
-    enableDrift = true
+    enableDrift = true,
+    anchorOn = 'main',
+    includeUnmatchedTrans = false
   } = opts;
 
   const mainTimed = [];
@@ -541,62 +543,174 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
     transTimed.push({ ...s, startMs, endMs });
   }
 
-  const alignment = alignAndMatch(mainTimed, transTimed, {
-    enableOffset,
-    enableDrift,
-    matchThreshold: matchThresholdMs,
-    allowMultiTrans,
-    log: msg => debugServer.log(sanitizeForLogging(msg))
-  });
-  const { matches } = alignment;
-
+  const mainJoiner = isCjkLanguage(mainLang) ? '' : ' ';
   const transJoiner = isCjkLanguage(transLang) ? '' : ' ';
-  const mergedSubs = [];
+  const cleanText = (raw, lang) => joinSubtitleLines(
+    sanitize(raw, { allowedTags: [], allowedAttributes: {} }),
+    lang
+  );
+  const formatDual = (mText, tText) =>
+    `<b>${htmlEncodeSrt(mText)}</b>\n\u203a <i><font color='${DUAL_SUB_TRANS_COLOR}'>${htmlEncodeSrt(tText)}</font></i>`;
+  const formatMainOnly = (mText) => `<b>${htmlEncodeSrt(mText)}</b>`;
+  const formatTransOnly = (tText) =>
+    `\u203a <i><font color='${DUAL_SUB_TRANS_COLOR}'>${htmlEncodeSrt(tText)}</font></i>`;
 
-  for (let mi = 0; mi < mainTimed.length; mi++) {
-    const mainSub = mainTimed[mi];
-
-    const cleanMainText = joinSubtitleLines(
-      sanitize(mainSub.text, { allowedTags: [], allowedAttributes: {} }),
-      mainLang
-    );
-    if (!cleanMainText) continue;
-
-    let mergedText;
-    const transIdxs = matches.get(mi);
-    if (transIdxs && transIdxs.length > 0) {
-      const transParts = [];
-      for (const ti of transIdxs) {
-        const t = transTimed[ti];
-        if (!t) continue;
-        const piece = joinSubtitleLines(
-          sanitize(t.text, { allowedTags: [], allowedAttributes: {} }),
-          transLang
-        );
-        if (piece) transParts.push(piece);
-      }
-      if (transParts.length > 0) {
-        const cleanTransText = transParts.join(transJoiner);
-        const encMain = htmlEncodeSrt(cleanMainText);
-        const encTrans = htmlEncodeSrt(cleanTransText);
-        mergedText =
-          `<b>${encMain}</b>\n\u203a <i><font color='${DUAL_SUB_TRANS_COLOR}'>${encTrans}</font></i>`;
+  const overlapsAny = (cue, anchorList, padMs = 100) => {
+    for (let i = 0; i < anchorList.length; i++) {
+      const a = anchorList[i];
+      if (a.startMs - padMs < cue.endMs && a.endMs + padMs > cue.startMs) {
+        return true;
       }
     }
+    return false;
+  };
 
-    if (mergedText === undefined) {
-      mergedText = `<b>${htmlEncodeSrt(cleanMainText)}</b>`;
-    }
+  let alignment;
+  const timedMerged = [];
 
-    if (!mergedText) continue;
-
-    mergedSubs.push({
-      id: mainSub.id,
-      startTime: mainSub.startTime,
-      endTime: mainSub.endTime,
-      text: mergedText
+  if (anchorOn === 'trans' && transTimed.length > 0) {
+    // Align main onto trans timeline so both languages inherit the stream-matched secondary track's timing
+    alignment = alignAndMatch(transTimed, mainTimed, {
+      enableOffset,
+      enableDrift,
+      matchThreshold: matchThresholdMs,
+      allowMultiTrans,
+      log: msg => debugServer.log(sanitizeForLogging(msg))
     });
+    const { matches, transAdjusted: mainAdjusted } = alignment;
+    const usedMain = new Set();
+
+    for (let ti = 0; ti < transTimed.length; ti++) {
+      const transSub = transTimed[ti];
+      const cleanTransText = cleanText(transSub.text, transLang);
+      const mainIdxs = matches.get(ti);
+
+      let cleanMainText = '';
+      if (mainIdxs && mainIdxs.length > 0) {
+        const mainParts = [];
+        for (const mi of mainIdxs) {
+          usedMain.add(mi);
+          const m = mainTimed[mi];
+          if (!m) continue;
+          const piece = cleanText(m.text, mainLang);
+          if (piece) mainParts.push(piece);
+        }
+        cleanMainText = mainParts.join(mainJoiner);
+      }
+
+      if (cleanMainText && cleanTransText) {
+        timedMerged.push({
+          startMs: transSub.startMs,
+          startTime: transSub.startTime,
+          endTime: transSub.endTime,
+          text: formatDual(cleanMainText, cleanTransText)
+        });
+      } else if (cleanMainText) {
+        timedMerged.push({
+          startMs: transSub.startMs,
+          startTime: transSub.startTime,
+          endTime: transSub.endTime,
+          text: formatMainOnly(cleanMainText)
+        });
+      } else if (cleanTransText && includeUnmatchedTrans) {
+        timedMerged.push({
+          startMs: transSub.startMs,
+          startTime: transSub.startTime,
+          endTime: transSub.endTime,
+          text: formatTransOnly(cleanTransText)
+        });
+      }
+    }
+
+    // Preserve unmatched aligned main cues sitting in dialogue gaps
+    for (let mi = 0; mi < mainAdjusted.length; mi++) {
+      if (usedMain.has(mi)) continue;
+      const mAdj = mainAdjusted[mi];
+      if (!mAdj || mAdj.startMs < 0 || mAdj.endMs <= mAdj.startMs) continue;
+      if (overlapsAny(mAdj, transTimed)) continue;
+      const cleanMainText = cleanText(mainTimed[mi].text, mainLang);
+      if (!cleanMainText) continue;
+      timedMerged.push({
+        startMs: mAdj.startMs,
+        startTime: msToSrtTime(mAdj.startMs),
+        endTime: msToSrtTime(mAdj.endMs),
+        text: formatMainOnly(cleanMainText)
+      });
+    }
+  } else {
+    alignment = alignAndMatch(mainTimed, transTimed, {
+      enableOffset,
+      enableDrift,
+      matchThreshold: matchThresholdMs,
+      allowMultiTrans,
+      log: msg => debugServer.log(sanitizeForLogging(msg))
+    });
+    const { matches, transAdjusted } = alignment;
+    const usedTrans = new Set();
+
+    for (let mi = 0; mi < mainTimed.length; mi++) {
+      const mainSub = mainTimed[mi];
+      const cleanMainText = cleanText(mainSub.text, mainLang);
+      if (!cleanMainText) continue;
+
+      let mergedText;
+      const transIdxs = matches.get(mi);
+      if (transIdxs && transIdxs.length > 0) {
+        const transParts = [];
+        for (const ti of transIdxs) {
+          usedTrans.add(ti);
+          const t = transTimed[ti];
+          if (!t) continue;
+          const piece = cleanText(t.text, transLang);
+          if (piece) transParts.push(piece);
+        }
+        if (transParts.length > 0) {
+          mergedText = formatDual(cleanMainText, transParts.join(transJoiner));
+        }
+      }
+
+      if (mergedText === undefined) {
+        mergedText = formatMainOnly(cleanMainText);
+      }
+
+      timedMerged.push({
+        startMs: mainSub.startMs,
+        id: mainSub.id,
+        startTime: mainSub.startTime,
+        endTime: mainSub.endTime,
+        text: mergedText
+      });
+    }
+
+    if (includeUnmatchedTrans && transAdjusted && transAdjusted.length > 0) {
+      for (let ti = 0; ti < transAdjusted.length; ti++) {
+        if (usedTrans.has(ti)) continue;
+        const tAdj = transAdjusted[ti];
+        if (!tAdj || tAdj.startMs < 0 || tAdj.endMs <= tAdj.startMs) continue;
+        if (overlapsAny(tAdj, mainTimed)) continue;
+        const cleanTransText = cleanText(transTimed[ti].text, transLang);
+        if (!cleanTransText) continue;
+        timedMerged.push({
+          startMs: tAdj.startMs,
+          startTime: msToSrtTime(tAdj.startMs),
+          endTime: msToSrtTime(tAdj.endMs),
+          text: formatTransOnly(cleanTransText)
+        });
+      }
+    }
   }
+
+  const needsReorder = anchorOn === 'trans' || includeUnmatchedTrans;
+  if (needsReorder) {
+    timedMerged.sort((a, b) => a.startMs - b.startMs);
+  }
+
+  const mergedSubs = timedMerged.map((item, idx) => ({
+    id: needsReorder ? String(idx + 1) : (item.id || String(idx + 1)),
+    startTime: item.startTime,
+    endTime: item.endTime,
+    text: item.text
+  }));
 
   // Backwards compatible: callers that used `mergeSubtitles` as a plain
   // array still iterate / .length / spread it as before. Quality-gate
@@ -610,8 +724,9 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
       offsetMs: alignment.offsetMs,
       drift: alignment.drift,
       localAnchors: alignment.localAnchors,
-      matchedCount: matches.size,
-      mainCount: mainTimed.length
+      matchedCount: alignment.matches.size,
+      mainCount: anchorOn === 'trans' ? transTimed.length : mainTimed.length,
+      anchorOn
     },
     enumerable: false
   });
@@ -724,7 +839,11 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
       continue;
     }
 
-    const merged = mergeSubtitles(mainParsed, transParsed, { mainLang, transLang });
+    const merged = mergeSubtitles(mainParsed, transParsed, {
+      mainLang,
+      transLang,
+      includeUnmatchedTrans: true
+    });
     const matchRate = merged && merged.matchRate != null ? merged.matchRate : 0;
     debugServer.log(`  match rate: ${(matchRate * 100).toFixed(1)}%`);
 

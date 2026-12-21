@@ -325,7 +325,7 @@ async function resolveSubDLWithCache({
     season,
     episode,
     releaseHint,
-    0.50,
+    0.85,
     { allowHybrid: true, videoParams }
   );
 
@@ -336,7 +336,11 @@ async function resolveSubDLWithCache({
     const parsedAra = _test.parseSrt(subdlRes.arabicText);
     const parsedInd = _test.parseSrt(subdlRes.indonesianText);
     if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
-      const merged = _test.mergeSubtitles(parsedAra, parsedInd, { mainLang: 'ara', transLang: 'ind' });
+      const merged = _test.mergeSubtitles(parsedAra, parsedInd, {
+        mainLang: 'ara',
+        transLang: 'ind',
+        includeUnmatchedTrans: true
+      });
       if (merged && merged.length > 0) {
         srt = _test.formatSrt(merged);
       }

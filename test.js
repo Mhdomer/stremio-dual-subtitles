@@ -31,6 +31,9 @@ const {
 const {
   selectEpisodeEntry,
   calculateReleaseScore,
+  pairCompatibilityScore,
+  isJunkSubtitleMeta,
+  isHearingImpairedSub,
   tryHybridMerge
 } = require('./lib/subdlProvider');
 
@@ -951,6 +954,94 @@ test('calculateReleaseScore: separates BluRay and WEB-DL variants', () => {
     calculateReleaseScore(webRel, 'bluray bdrip brrip remux'),
     'BluRay hint must rank BluRay release above WEB-DL'
   );
+});
+
+test('isJunkSubtitleMeta & isHearingImpairedSub: filter forced/signs/commentary and HI mismatches', () => {
+  assert.strictEqual(isJunkSubtitleMeta({ release_name: 'Show.S01E01.Forced.srt' }), true);
+  assert.strictEqual(isJunkSubtitleMeta({ release_name: 'Anime.Signs & Songs.ass' }), true);
+  assert.strictEqual(isJunkSubtitleMeta({ release_name: 'Movie.Director.Commentary.srt' }), true);
+  assert.strictEqual(isJunkSubtitleMeta({ release_name: 'Movie.2024.1080p.WEB-DL.srt' }), false);
+
+  assert.strictEqual(isHearingImpairedSub({ hi: true, release_name: 'Movie.1080p.srt' }), true);
+  assert.strictEqual(isHearingImpairedSub({ release_name: 'Movie.1080p.SDH.srt' }), true);
+  assert.strictEqual(isHearingImpairedSub({ release_name: 'Hi Mom 2021 1080p WEB-DL' }), false);
+
+  const nonHiPair = pairCompatibilityScore(
+    { release_name: 'Movie.1080p.WEB-DL', hi: false },
+    { release_name: 'Movie.1080p.WEB-DL', hi: false }
+  );
+  const mixedHiPair = pairCompatibilityScore(
+    { release_name: 'Movie.1080p.WEB-DL', hi: false },
+    { release_name: 'Movie.1080p.WEB-DL.SDH', hi: true }
+  );
+  assert.ok(nonHiPair > mixedHiPair, 'matching non-HI pair must outrank mixed HI/non-HI pair');
+
+  const humanScore = calculateReleaseScore('Movie.2024.1080p.WEB-DL');
+  const mtScore = calculateReleaseScore('Movie.2024.1080p.WEB-DL.Google.Translate');
+  assert.ok(humanScore > mtScore, 'human translation must outrank machine-translated tag');
+});
+
+test('estimateOffsetMs: detects 65-second TV recap shift via coarse-to-fine ±90s search', () => {
+  const main = buildDialogueTrack(40);
+  const shiftMs = 65000;
+  const trans = main.map(c => ({
+    ...c,
+    startMs: c.startMs + shiftMs,
+    endMs: c.endMs + shiftMs
+  }));
+  const est = estimateOffsetMs(main, trans);
+  assert.ok(
+    Math.abs(est - (-shiftMs)) <= 200,
+    `expected offset near -65000ms, got ${est}ms`
+  );
+});
+
+test('mergeSubtitles: anchorOn=trans locks timestamps to trans while keeping main on top', () => {
+  const main = [
+    { id: '1', startTime: '00:00:05,000', endTime: '00:00:08,000', text: 'مرحبا' },
+    { id: '2', startTime: '00:00:10,000', endTime: '00:00:13,000', text: 'عالم' },
+    { id: '3', startTime: '00:00:16,000', endTime: '00:00:18,000', text: 'ثلاثة' },
+    { id: '4', startTime: '00:00:22,000', endTime: '00:00:25,000', text: 'اربعة' },
+    { id: '5', startTime: '00:00:29,000', endTime: '00:00:32,000', text: 'خمسة' }
+  ];
+  const trans = main.map((c, idx) => ({
+    id: String(idx + 1),
+    startTime: msToSrtTime(parseTimeToMs(c.startTime) - 4000),
+    endTime: msToSrtTime(parseTimeToMs(c.endTime) - 4000),
+    text: `ID_${idx + 1}`
+  }));
+
+  const merged = mergeSubtitles(main, trans, {
+    mainLang: 'ara',
+    transLang: 'ind',
+    anchorOn: 'trans',
+    includeUnmatchedTrans: true
+  });
+  assert.strictEqual(merged.length, 5);
+  assert.strictEqual(merged[0].startTime, '00:00:01,000', 'should inherit trans start timestamp');
+  assert.ok(merged[0].text.startsWith('<b>مرحبا</b>'), 'main language must stay bold on top');
+  assert.ok(merged[0].text.includes('ID_1'), 'trans language must appear below');
+});
+
+test('mergeSubtitles: includeUnmatchedTrans preserves gap cues chronologically', () => {
+  const main = [
+    { id: '1', startTime: '00:00:01,000', endTime: '00:00:03,000', text: 'Line 1' },
+    { id: '2', startTime: '00:00:10,000', endTime: '00:00:12,000', text: 'Line 2' }
+  ];
+  const trans = [
+    { id: '1', startTime: '00:00:01,000', endTime: '00:00:03,000', text: 'Baris 1' },
+    { id: '2', startTime: '00:00:05,000', endTime: '00:00:07,000', text: 'Baris Sisipan' },
+    { id: '3', startTime: '00:00:10,000', endTime: '00:00:12,000', text: 'Baris 2' }
+  ];
+  const merged = mergeSubtitles(main, trans, {
+    mainLang: 'ara',
+    transLang: 'ind',
+    includeUnmatchedTrans: true
+  });
+  assert.strictEqual(merged.length, 3);
+  assert.strictEqual(merged[1].startTime, '00:00:05,000');
+  assert.ok(merged[1].text.includes('Baris Sisipan'));
+  assert.ok(!merged[1].text.includes('<b>'), 'gap trans cue should render italic-only');
 });
 
 async function runAsyncTests() {

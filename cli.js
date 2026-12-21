@@ -277,8 +277,7 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
       try {
         const hintLabel = releaseHint ? ` with hint "${releaseHint}"` : '';
         console.log(`Querying SubDL primary provider${hintLabel}...`);
-        const minRate = releaseHint ? 0.50 : 0.40;
-        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, minRate);
+        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, 0.85);
         if (subdlRes && subdlRes.mergedSrt) {
           srt = subdlRes.mergedSrt;
           rawAr = subdlRes.arabicText;
@@ -323,7 +322,11 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
         const arParsed = _test.parseSrt(syncedAr);
         const idParsed = _test.parseSrt(syncedId);
         if (arParsed && idParsed) {
-          const merged = _test.mergeSubtitles(arParsed, idParsed, { mainLang: primaryLang, transLang: secondaryLang });
+          const merged = _test.mergeSubtitles(arParsed, idParsed, {
+            mainLang: primaryLang,
+            transLang: secondaryLang,
+            includeUnmatchedTrans: true
+          });
           if (merged && merged.length > 0) {
             srt = _test.formatSrt(merged);
             providerSource += ` + Waveform Audio Sync (Match Rate: ${(merged.matchRate * 100).toFixed(1)}%)`;
