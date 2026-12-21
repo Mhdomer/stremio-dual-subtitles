@@ -96,6 +96,9 @@
   function ensureOverlay() {
     if (state.overlay) return state.overlay;
 
+    const stale = document.getElementById('dualsub-overlay-root');
+    if (stale && stale.parentElement) stale.parentElement.removeChild(stale);
+
     const container = document.createElement('div');
     container.id = 'dualsub-overlay-root';
     Object.assign(container.style, {

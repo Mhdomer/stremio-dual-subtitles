@@ -47,10 +47,23 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
-async function sendToTab(message) {
+async function ensureContentScriptInjected(tabId) {
+  if (!chrome.scripting || !chrome.scripting.executeScript) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content.js']
+    });
+  } catch (_err) {
+    // Some cross-origin/restricted subframes reject injection; ignore and let accessible frames respond
+  }
+}
+
+async function sendToTab(message, { autoInject = false } = {}) {
   const tab = await getActiveTab();
   if (!tab || !tab.id) throw new Error('No active browser tab');
-  return new Promise((resolve, reject) => {
+
+  const sendOnce = () => new Promise((resolve, reject) => {
     chrome.tabs.sendMessage(tab.id, message, (res) => {
       if (chrome.runtime.lastError) {
         reject(new Error(chrome.runtime.lastError.message));
@@ -59,6 +72,20 @@ async function sendToTab(message) {
       }
     });
   });
+
+  if (autoInject) {
+    await ensureContentScriptInjected(tab.id);
+  }
+
+  try {
+    return await sendOnce();
+  } catch (err) {
+    if (String(err.message || '').includes('Receiving end does not exist')) {
+      await ensureContentScriptInjected(tab.id);
+      return await sendOnce();
+    }
+    throw err;
+  }
 }
 
 function renderOffset() {
@@ -144,7 +171,7 @@ el.loadBtn.addEventListener('click', async () => {
       srt: fetched.srt,
       offsetSec: currentOffset,
       fontSize
-    });
+    }, { autoInject: true });
 
     if (loaded && loaded.ok) {
       setStatus(`Loaded ${loaded.cueCount} cues (${fetched.provider}).`, 'ok');

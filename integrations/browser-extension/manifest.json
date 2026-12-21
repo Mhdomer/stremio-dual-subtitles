@@ -5,6 +5,7 @@
   "description": "Overlay synced Arabic + Indonesian dual subtitles on any HTML5 video player using your DualSub server.",
   "permissions": [
     "activeTab",
+    "scripting",
     "storage"
   ],
   "host_permissions": [
@@ -16,8 +17,7 @@
     "https://*/*"
   ],
   "background": {
-    "service_worker": "background.js",
-    "scripts": ["background.js"]
+    "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
