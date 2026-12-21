@@ -364,6 +364,165 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
   }
 }
 
+const VIDEO_EXTENSIONS = new Set(['.mkv', '.mp4', '.avi', '.mov', '.m4v', '.webm']);
+
+function getSidecarSrtPath(videoPath, primaryLang = 'ara', secondaryLang = 'ind') {
+  const videoDir = path.dirname(videoPath);
+  const videoBase = path.basename(videoPath, path.extname(videoPath));
+  return path.join(videoDir, `${videoBase}.${primaryLang}.${secondaryLang}.srt`);
+}
+
+function isVideoFile(filePath) {
+  if (!filePath) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  if (!VIDEO_EXTENSIONS.has(ext)) return false;
+  const base = path.basename(filePath);
+  if (base.startsWith('.') || /\bsample\b/i.test(base)) return false;
+  return true;
+}
+
+function findVideosInDir(rootDir) {
+  const results = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return results;
+
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_err) {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === '@eaDir' || entry.name === 'node_modules') {
+        continue;
+      }
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && isVideoFile(fullPath)) {
+        results.push(fullPath);
+      }
+    }
+  };
+
+  walk(path.resolve(rootDir));
+  results.sort();
+  return results;
+}
+
+async function processVideoFile(videoPath, opts = {}) {
+  const {
+    primaryLang = 'ara',
+    secondaryLang = 'ind',
+    force = false,
+    offset = 0,
+    noSync = false
+  } = opts;
+
+  const sidecarPath = getSidecarSrtPath(videoPath, primaryLang, secondaryLang);
+  if (!force && fs.existsSync(sidecarPath)) {
+    console.log(`Skipping (dual subtitle already exists): ${path.basename(videoPath)}`);
+    return { skipped: true, sidecarPath };
+  }
+
+  const parsed = parseVideoFilename(videoPath);
+  if (!parsed.title) {
+    console.warn(`Could not infer title from filename: ${path.basename(videoPath)}`);
+    return { skipped: false, ok: false };
+  }
+
+  const type = (parsed.season && parsed.episode) ? 'series' : parsed.type;
+  const results = await searchCinemeta(parsed.title, type);
+  if (!results || results.length === 0) {
+    console.warn(`Could not resolve "${parsed.title}" on Cinemeta for ${path.basename(videoPath)}`);
+    return { skipped: false, ok: false };
+  }
+
+  const resolved = results[0];
+  await processDownload({
+    type,
+    imdbId: resolved.id.replace(/^tt/, ''),
+    name: resolved.name,
+    season: parsed.season,
+    episode: parsed.episode,
+    primaryLang,
+    secondaryLang,
+    releaseHint: parsed.releaseHint,
+    videoPath: noSync ? null : videoPath,
+    outputPath: sidecarPath,
+    offset
+  });
+  return { skipped: false, ok: fs.existsSync(sidecarPath), sidecarPath };
+}
+
+async function runFolderMode(dirPath, opts = {}) {
+  const absDir = path.resolve(dirPath);
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    console.error(`Error: Directory not found: ${absDir}`);
+    process.exit(1);
+  }
+
+  const videos = findVideosInDir(absDir);
+  console.log(`Scanning ${absDir}: found ${videos.length} video file(s).`);
+
+  let generated = 0;
+  let skipped = 0;
+  for (const videoPath of videos) {
+    const res = await processVideoFile(videoPath, opts);
+    if (res.skipped) skipped++;
+    else if (res.ok) generated++;
+  }
+  console.log(`\nFolder scan complete: ${generated} generated, ${skipped} skipped, ${videos.length} total.`);
+}
+
+async function runWatchMode(dirPath, opts = {}) {
+  const absDir = path.resolve(dirPath);
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    console.error(`Error: Watch directory not found: ${absDir}`);
+    process.exit(1);
+  }
+
+  await runFolderMode(absDir, opts);
+  console.log(`\nWatching ${absDir} for new videos (Jellyfin/Plex sidecar mode)... Press Ctrl+C to stop.`);
+
+  const pendingTimers = new Map();
+  const inFlight = new Set();
+
+  const scheduleVideo = (fullPath) => {
+    if (!isVideoFile(fullPath) || inFlight.has(fullPath)) return;
+    if (pendingTimers.has(fullPath)) {
+      clearTimeout(pendingTimers.get(fullPath));
+    }
+    pendingTimers.set(fullPath, setTimeout(async () => {
+      pendingTimers.delete(fullPath);
+      if (!fs.existsSync(fullPath) || inFlight.has(fullPath)) return;
+      inFlight.add(fullPath);
+      try {
+        await processVideoFile(fullPath, opts);
+      } catch (err) {
+        console.error(`Watch error for ${path.basename(fullPath)}:`, err.message);
+      } finally {
+        inFlight.delete(fullPath);
+      }
+    }, 4000));
+  };
+
+  try {
+    fs.watch(absDir, { recursive: true }, (_eventType, filename) => {
+      if (!filename) return;
+      scheduleVideo(path.join(absDir, filename.toString()));
+    });
+  } catch (err) {
+    console.warn(`Recursive fs.watch unavailable (${err.message}); falling back to 15s polling.`);
+    setInterval(() => {
+      for (const videoPath of findVideosInDir(absDir)) {
+        const sidecar = getSidecarSrtPath(videoPath, opts.primaryLang, opts.secondaryLang);
+        if (!fs.existsSync(sidecar)) scheduleVideo(videoPath);
+      }
+    }, 15000);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -383,9 +542,15 @@ Interactive Mode (Simply run with no arguments):
 CLI Flag Mode (Quick one-liners):
   dualsub "<Name or IMDb ID>" [options]
   dualsub -V "/path/to/movie.mp4" [options]
+  dualsub --folder "/path/to/Media/Movies" [options]
+  dualsub --watch "/path/to/Media" [options]
 
 Options:
   -V, --video <path>      Video file for waveform speech alignment via ffsubsync
+  -F, --folder <dir>      Batch-scan folder and generate sidecar .srt files (Jellyfin/Plex)
+  -W, --watch <dir>       Watch folder continuously and auto-generate sidecar .srt files
+  --force                 Overwrite existing sidecar .srt files in --folder/--watch mode
+  --no-sync               Skip ffsubsync waveform alignment
   -s, --season <num>      Season number
   -e, --episode <num>     Episode number
   -r, --release <hint>    Video release hint (e.g. "1080p BluRay YIFY" or "hallowed")
@@ -397,7 +562,8 @@ Options:
 Examples:
   dualsub "Spider-Man" -r "1080p BluRay YIFY"
   dualsub -V "/mnt/MyHDD/Movies/Spider Man (2002)/Spider.Man.2002.1080p.mp4"
-  dualsub "The Dark Knight" -r "1080p BluRay"
+  dualsub --folder "/mnt/data/Media/Movies"
+  dualsub --watch "/mnt/data/Media"
   dualsub "One Piece" -s 1 -e 1 --offset 15
   dualsub "tt0816692"
 `);
@@ -407,6 +573,10 @@ Examples:
   // CLI Flags parsing
   let query = '';
   let videoPath = null;
+  let folderPath = null;
+  let watchPath = null;
+  let force = false;
+  let noSync = false;
   let season = null;
   let episode = null;
   let releaseHint = '';
@@ -418,6 +588,14 @@ Examples:
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '-V' || args[i] === '--video') {
       videoPath = path.resolve(args[++i]);
+    } else if (args[i] === '-F' || args[i] === '--folder') {
+      folderPath = path.resolve(args[++i]);
+    } else if (args[i] === '-W' || args[i] === '--watch') {
+      watchPath = path.resolve(args[++i]);
+    } else if (args[i] === '--force') {
+      force = true;
+    } else if (args[i] === '--no-sync') {
+      noSync = true;
     } else if (args[i] === '-s' || args[i] === '--season') {
       season = args[++i];
     } else if (args[i] === '-e' || args[i] === '--episode') {
@@ -435,6 +613,16 @@ Examples:
     } else if (!query) {
       query = args[i];
     }
+  }
+
+  if (watchPath) {
+    await runWatchMode(watchPath, { primaryLang, secondaryLang, force, offset, noSync });
+    return;
+  }
+
+  if (folderPath) {
+    await runFolderMode(folderPath, { primaryLang, secondaryLang, force, offset, noSync });
+    return;
   }
 
   // Auto-detect title and release from video filename if query is empty
@@ -480,10 +668,19 @@ Examples:
     primaryLang,
     secondaryLang,
     releaseHint,
-    videoPath,
-    outputPath,
+    videoPath: noSync ? null : videoPath,
+    outputPath: outputPath || (videoPath ? getSidecarSrtPath(videoPath, primaryLang, secondaryLang) : null),
     offset
   });
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  parseVideoFilename,
+  getSidecarSrtPath,
+  isVideoFile,
+  findVideosInDir
+};

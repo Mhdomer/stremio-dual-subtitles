@@ -37,6 +37,12 @@ const {
   tryHybridMerge
 } = require('./lib/subdlProvider');
 
+const {
+  getSidecarSrtPath,
+  isVideoFile,
+  findVideosInDir
+} = require('./cli');
+
 let passed = 0;
 let failed = 0;
 
@@ -1042,6 +1048,18 @@ test('mergeSubtitles: includeUnmatchedTrans preserves gap cues chronologically',
   assert.strictEqual(merged[1].startTime, '00:00:05,000');
   assert.ok(merged[1].text.includes('Baris Sisipan'));
   assert.ok(!merged[1].text.includes('<b>'), 'gap trans cue should render italic-only');
+});
+
+test('cli folder helpers: sidecar path and video file filter', () => {
+  assert.strictEqual(
+    getSidecarSrtPath('/media/Movies/Interstellar.2014.1080p.mkv'),
+    '/media/Movies/Interstellar.2014.1080p.ara.ind.srt'
+  );
+  assert.strictEqual(isVideoFile('/media/Show.S01E01.mkv'), true);
+  assert.strictEqual(isVideoFile('/media/Show.S01E01.sample.mkv'), false);
+  assert.strictEqual(isVideoFile('/media/Show.S01E01.srt'), false);
+  assert.strictEqual(isVideoFile('/media/.hidden.mp4'), false);
+  assert.deepStrictEqual(findVideosInDir('/nonexistent-dualsub-path-12345'), []);
 });
 
 async function runAsyncTests() {

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: stremio-dual-subtitles
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /manifest.json
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: SUBDL_API_KEY
+        sync: false

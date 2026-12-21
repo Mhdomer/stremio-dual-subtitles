@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>DualSub Overlay</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <h1>DualSub Overlay</h1>
+      <span class="badge">ARA + IND</span>
+    </header>
+
+    <div class="field">
+      <label for="serverUrl">DualSub Server URL</label>
+      <input id="serverUrl" type="url" placeholder="https://your-server.vercel.app">
+    </div>
+
+    <div class="field">
+      <label for="query">Title or IMDb ID</label>
+      <input id="query" type="text" placeholder="e.g. Interstellar or tt0816692">
+    </div>
+
+    <div class="row">
+      <div class="field grow">
+        <label for="mediaType">Type</label>
+        <select id="mediaType">
+          <option value="movie">Movie</option>
+          <option value="series">Series</option>
+        </select>
+      </div>
+      <div class="field small series-only" id="seasonWrap">
+        <label for="season">Season</label>
+        <input id="season" type="number" min="1" value="1">
+      </div>
+      <div class="field small series-only" id="episodeWrap">
+        <label for="episode">Episode</label>
+        <input id="episode" type="number" min="1" value="1">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="releaseHint">Release Hint (optional)</label>
+      <input id="releaseHint" type="text" placeholder="e.g. WEB-DL, BluRay, YIFY">
+    </div>
+
+    <button id="loadBtn" class="btn btn-primary" type="button">Load Dual Subtitles</button>
+
+    <div id="status" class="status">Ready. Open any video tab and load subtitles.</div>
+
+    <section class="controls">
+      <div class="control-row">
+        <span class="label-inline">Sync Offset: <strong id="offsetVal">0.0s</strong></span>
+        <div class="btn-group">
+          <button type="button" class="btn btn-sm" data-delta="-1">-1s</button>
+          <button type="button" class="btn btn-sm" data-delta="-0.5">-0.5</button>
+          <button type="button" class="btn btn-sm" id="resetOffset">0</button>
+          <button type="button" class="btn btn-sm" data-delta="0.5">+0.5</button>
+          <button type="button" class="btn btn-sm" data-delta="1">+1s</button>
+        </div>
+      </div>
+
+      <div class="control-row">
+        <label class="label-inline" for="fontSize">Size: <strong id="fontVal">22px</strong></label>
+        <input id="fontSize" type="range" min="14" max="38" value="22">
+      </div>
+
+      <div class="row">
+        <button id="toggleBtn" class="btn btn-secondary grow" type="button">Toggle Show/Hide</button>
+        <button id="clearBtn" class="btn btn-secondary grow" type="button">Clear</button>
+      </div>
+
+      <p class="hint">Hotkeys on video: Alt+[ (-0.5s), Alt+] (+0.5s), Alt+0 (reset), Alt+\ (toggle)</p>
+    </section>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "DualSub Overlay (Arabic + Indonesian)",
+  "version": "1.0.0",
+  "description": "Overlay synced Arabic + Indonesian dual subtitles on any HTML5 video player using your DualSub server.",
+  "permissions": [
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.ts.net/*",
+    "https://*.vercel.app/*",
+    "https://*.onrender.com/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "DualSub Overlay"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "dualsub-overlay@mhdomer.github.io",
+      "strict_min_version": "109.0"
+    }
+  }
+}
