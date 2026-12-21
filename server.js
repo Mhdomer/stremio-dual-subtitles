@@ -25,6 +25,7 @@ const { builder, manifest, getSubtitle, storeSubtitle, subtitlesHandler, generat
 const generateLandingHTML = require('./landingTemplate');
 const { parseLangCode } = require('./languages');
 const { fetchSubDLDualSubtitles } = require('./lib/subdlProvider');
+const { fetchSubSourceDualSubtitles } = require('./lib/subsourceProvider');
 
 // Configuration
 const PORT = process.env.PORT || 7000;
@@ -320,22 +321,48 @@ async function resolveSubDLWithCache({
     return { srt: cached, provider: 'subdl-cache' };
   }
 
-  const subdlRes = await fetchSubDLDualSubtitles(
+  // 1. Primary: SubDL (both languages)
+  let chosen = await fetchSubDLDualSubtitles(
     cleanId,
     type,
     season,
     episode,
     releaseHint,
     0.85,
-    { allowHybrid: true, videoParams }
+    { allowHybrid: false, videoParams }
   );
 
-  if (!subdlRes) return null;
+  // 2. Secondary: SubSource (both languages, strong anime and new-release coverage)
+  if (!chosen) {
+    chosen = await fetchSubSourceDualSubtitles(
+      cleanId,
+      type,
+      season,
+      episode,
+      releaseHint,
+      0.85
+    );
+  }
 
-  let srt = subdlRes.mergedSrt || null;
-  if (!srt && subdlRes.arabicText && subdlRes.indonesianText) {
-    const parsedAra = _test.parseSrt(subdlRes.arabicText);
-    const parsedInd = _test.parseSrt(subdlRes.indonesianText);
+  // 3. Hybrid: SubDL single-language + OpenSubtitles missing language
+  if (!chosen) {
+    chosen = await fetchSubDLDualSubtitles(
+      cleanId,
+      type,
+      season,
+      episode,
+      releaseHint,
+      0.85,
+      { allowHybrid: true, videoParams }
+    );
+  }
+
+  if (!chosen) return null;
+
+  let srt = chosen.mergedSrt || null;
+  if (!srt && chosen.arabicText && chosen.indonesianText) {
+    const parsedAra = _test.parseSrt(chosen.arabicText);
+    const parsedInd = _test.parseSrt(chosen.indonesianText);
     if (parsedAra && parsedInd && parsedAra.length > 0 && parsedInd.length > 0) {
       const merged = _test.mergeSubtitles(parsedAra, parsedInd, {
         mainLang: 'ara',
@@ -351,8 +378,10 @@ async function resolveSubDLWithCache({
   if (!srt) return null;
 
   storeSubtitle(cacheKey, srt);
-  const provider = subdlRes.hybrid ? 'subdl-hybrid' : 'subdl';
-  debugServer.log(`Generated dual subtitles via ${provider} (${subdlRes.arRelease} + ${subdlRes.idRelease})`);
+  const provider = chosen.provider === 'subsource'
+    ? 'subsource'
+    : (chosen.hybrid ? 'subdl-hybrid' : 'subdl');
+  debugServer.log(`Generated dual subtitles via ${provider} (${chosen.arRelease} + ${chosen.idRelease})`);
   return { srt, provider };
 }
 
@@ -833,8 +862,8 @@ app.post('/api/merge-raw', (req, res) => {
 app.get('/api/get-srt', async (req, res) => {
   const query = req.query.q ? req.query.q.trim() : '';
   const type = req.query.type === 'series' ? 'series' : 'movie';
-  const season = req.query.s || (type === 'series' ? '1' : null);
-  const episode = req.query.e || (type === 'series' ? '1' : null);
+  const season = req.query.s && req.query.s.trim() !== '' ? req.query.s.trim() : null;
+  const episode = req.query.e && req.query.e.trim() !== '' ? req.query.e.trim() : (type === 'series' ? '1' : null);
   const offset = parseFloat(req.query.offset || 0);
   
   if (!query) {
@@ -858,7 +887,8 @@ app.get('/api/get-srt', async (req, res) => {
       }
     }
 
-    const releaseHint = (req.query.release || req.query.hint || '').trim();
+    const rawHint = (req.query.release || req.query.hint || '').trim();
+    const releaseHint = /^tt\d+$/i.test(rawHint) ? '' : rawHint;
     let srt = null;
     let provider = 'opensubtitles';
 
@@ -884,14 +914,15 @@ app.get('/api/get-srt', async (req, res) => {
     }
 
     if (!srt) {
-      return res.status(404).send('No subtitles could be aligned or found on SubDL or OpenSubtitles.');
+      return res.status(404).send('No subtitles could be aligned or found on SubDL, SubSource, or OpenSubtitles.');
     }
 
     if (!isNaN(offset) && offset !== 0) {
       srt = shiftSrt(srt, offset * 1000);
     }
 
-    const filePrefix = type === 'series' ? `${titleName}_S${String(season).padStart(2,'0')}E${String(episode).padStart(2,'0')}` : titleName;
+    const seasonTag = season ? `S${String(season).padStart(2, '0')}` : '';
+    const filePrefix = type === 'series' ? `${titleName}_${seasonTag}E${String(episode).padStart(2, '0')}` : titleName;
     const filename = `${filePrefix.replace(/[^a-zA-Z0-9_\-\. ]/g, '_')}.ara.ind.srt`;
 
     res.setHeader('Content-Type', 'text/srt; charset=utf-8');

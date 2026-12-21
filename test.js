@@ -43,6 +43,10 @@ const {
   findVideosInDir
 } = require('./cli');
 
+const {
+  matchesEpisodeMeta
+} = require('./lib/subsourceProvider');
+
 let passed = 0;
 let failed = 0;
 
@@ -1060,6 +1064,19 @@ test('cli folder helpers: sidecar path and video file filter', () => {
   assert.strictEqual(isVideoFile('/media/Show.S01E01.srt'), false);
   assert.strictEqual(isVideoFile('/media/.hidden.mp4'), false);
   assert.deepStrictEqual(findVideosInDir('/nonexistent-dualsub-path-12345'), []);
+});
+
+test('subsourceProvider & subdlProvider: matches absolute anime episode numbers (e.g. One Piece 1180)', () => {
+  assert.strictEqual(matchesEpisodeMeta('op1180', null, 1180), true);
+  assert.strictEqual(matchesEpisodeMeta('1180 crunchyroll', null, 1180), true);
+  assert.strictEqual(matchesEpisodeMeta('[KiyoshiiSubs] One Piece - 1180', null, 1180), true);
+  assert.strictEqual(matchesEpisodeMeta('op1179', null, 1180), false);
+
+  const animePack = [
+    { entryName: '[Crunchyroll] One Piece - 1179.ass', isDirectory: false },
+    { entryName: '[Crunchyroll] One Piece - 1180.ass', isDirectory: false }
+  ];
+  assert.strictEqual(selectEpisodeEntry(animePack, null, 1180).entryName, '[Crunchyroll] One Piece - 1180.ass');
 });
 
 async function runAsyncTests() {

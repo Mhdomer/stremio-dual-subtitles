@@ -13,3 +13,5 @@ services:
         value: 0.0.0.0
       - key: SUBDL_API_KEY
         sync: false
+      - key: SUBSOURCE_API_KEY
+        sync: false

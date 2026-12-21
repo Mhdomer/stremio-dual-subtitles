@@ -71,7 +71,7 @@ async function init() {
   ]);
   el.serverUrl.value = saved.serverUrl || DEFAULT_SERVER;
   el.mediaType.value = saved.lastType || 'movie';
-  el.season.value = saved.lastSeason || '1';
+  el.season.value = saved.lastSeason != null ? saved.lastSeason : '';
   el.episode.value = saved.lastEpisode || '1';
   el.fontSize.value = saved.fontSize || '22';
   el.fontVal.textContent = `${el.fontSize.value}px`;

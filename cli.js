@@ -18,6 +18,7 @@ require('dotenv').config({ path: path.join(repoPath, '.env') });
 
 const { generateDynamicSubtitle, _test } = require(path.join(repoPath, 'addon.js'));
 const { fetchSubDLDualSubtitles } = require(path.join(repoPath, 'lib/subdlProvider.js'));
+const { fetchSubSourceDualSubtitles } = require(path.join(repoPath, 'lib/subsourceProvider.js'));
 const { debugServer } = require(path.join(repoPath, 'lib/debug.js'));
 
 // Suppress internal debug logs unless DEBUG=1
@@ -272,21 +273,47 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
     let rawAr = null;
     let rawId = null;
 
-    // 1. Always query SubDL as primary provider for ara+ind (with or without releaseHint)
+    // 1. Primary: SubDL (both languages), then SubSource, then SubDL+OpenSubtitles hybrid
     if (primaryLang === 'ara' && secondaryLang === 'ind') {
       try {
         const hintLabel = releaseHint ? ` with hint "${releaseHint}"` : '';
         console.log(`Querying SubDL primary provider${hintLabel}...`);
-        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, 0.85);
+        const subdlRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, 0.85, { allowHybrid: false });
         if (subdlRes && subdlRes.mergedSrt) {
           srt = subdlRes.mergedSrt;
           rawAr = subdlRes.arabicText;
           rawId = subdlRes.indonesianText;
-          const sourceLabel = subdlRes.hybrid ? 'Hybrid SubDL+OpenSubtitles' : 'SubDL';
-          providerSource = `${sourceLabel} [${subdlRes.arRelease}] + [${subdlRes.idRelease}] (Match Rate: ${(subdlRes.matchRate * 100).toFixed(1)}%)`;
+          providerSource = `SubDL [${subdlRes.arRelease}] + [${subdlRes.idRelease}] (Match Rate: ${(subdlRes.matchRate * 100).toFixed(1)}%)`;
         }
       } catch (subdlErr) {
         console.warn('SubDL primary search note:', subdlErr.message);
+      }
+
+      if (!srt || srt.trim().length === 0) {
+        try {
+          console.log('Querying SubSource secondary provider...');
+          const subsourceRes = await fetchSubSourceDualSubtitles(imdbId, type, season, episode, releaseHint, 0.85);
+          if (subsourceRes && subsourceRes.mergedSrt) {
+            srt = subsourceRes.mergedSrt;
+            rawAr = subsourceRes.arabicText;
+            rawId = subsourceRes.indonesianText;
+            providerSource = `SubSource [${subsourceRes.arRelease}] + [${subsourceRes.idRelease}] (Match Rate: ${(subsourceRes.matchRate * 100).toFixed(1)}%)`;
+          }
+        } catch (ssErr) {
+          console.warn('SubSource search note:', ssErr.message);
+        }
+      }
+
+      if (!srt || srt.trim().length === 0) {
+        try {
+          const hybridRes = await fetchSubDLDualSubtitles(imdbId, type, season, episode, releaseHint, 0.85, { allowHybrid: true });
+          if (hybridRes && hybridRes.mergedSrt) {
+            srt = hybridRes.mergedSrt;
+            rawAr = hybridRes.arabicText;
+            rawId = hybridRes.indonesianText;
+            providerSource = `Hybrid SubDL+OpenSubtitles [${hybridRes.arRelease}] + [${hybridRes.idRelease}] (Match Rate: ${(hybridRes.matchRate * 100).toFixed(1)}%)`;
+          }
+        } catch (_hybridErr) {}
       }
     }
 
@@ -641,7 +668,7 @@ Examples:
     process.exit(1);
   }
 
-  const isSeries = Boolean(season && episode);
+  const isSeries = Boolean(episode);
   const type = isSeries ? 'series' : inferredType;
 
   let resolved = null;
