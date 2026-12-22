@@ -1109,6 +1109,11 @@ test('subsourceProvider & subdlProvider: matches absolute anime episode numbers 
   assert.strictEqual(matchesEpisodeMeta('1180 crunchyroll', null, 1180), true);
   assert.strictEqual(matchesEpisodeMeta('[KiyoshiiSubs] One Piece - 1180', null, 1180), true);
   assert.strictEqual(matchesEpisodeMeta('op1179', null, 1180), false);
+  // Regression: CRC32 hex hash [D4C549E1] and mismatched season packs must not false-match
+  assert.strictEqual(matchesEpisodeMeta('[Blok]_Haikyuu!!_S2_-_35_(720p)_[D4C549E1]_Track02', 2, 1), false);
+  assert.strictEqual(matchesEpisodeMeta('[Zeilkun-3asq] Haikyuu!! S2 - 01 [720p][HorribleSubs]', 2, 1), true);
+  assert.strictEqual(matchesEpisodeMeta('Haikyu!! S01 Complete', 4, 1), false);
+  assert.strictEqual(matchesEpisodeMeta('Haikyu!! S02 Complete', 2, 1), true);
 
   const animePack = [
     { entryName: '[Crunchyroll] One Piece - 1179.ass', isDirectory: false },
