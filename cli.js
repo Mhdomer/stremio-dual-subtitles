@@ -131,7 +131,7 @@ function parseVideoFilename(videoPath) {
 
   let clean = base
     .replace(/[\[\(].*?[\]\)]/g, ' ')
-    .replace(/\b(1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|h264|x264|hevc|x265|aac|dts|yify|yts|rarbg)\b/gi, ' ')
+    .replace(/\b(1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|h264|x264|hevc|x265|aac|dts|yify|yts|rarbg|extended|unrated|repack|imax|remastered)\b/gi, ' ')
     .replace(/[._]/g, ' ')
     .trim();
 
@@ -141,7 +141,7 @@ function parseVideoFilename(videoPath) {
     title = clean.substring(0, yearMatch.index + 4).trim();
   }
 
-  const tokens = base.match(/(?:1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|yify|yts|hallowed|rarbg|psa|pahe|tigole)/gi) || [];
+  const tokens = base.match(/(?:1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|yify|yts|hallowed|rarbg|psa|pahe|tigole|extended|unrated|repack|imax|remastered)/gi) || [];
   const releaseHint = tokens.join(' ');
 
   return { title, type, season, episode, releaseHint };
