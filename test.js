@@ -38,6 +38,7 @@ const {
 } = require('./lib/subdlProvider');
 
 const {
+  parseVideoFilename,
   getSidecarSrtPath,
   isVideoFile,
   findVideosInDir,
@@ -1080,6 +1081,27 @@ test('cli folder helpers: sidecar path and video file filter', () => {
   assert.ok(sized.includes('<font size="34"><b>مرحبا</b></font>'), 'Arabic line should be wrapped in font size 34');
   assert.ok(sized.includes("<font color='#94a3b8'>Halo</font>"), 'Indonesian line must remain unchanged');
   assert.strictEqual(applyPlexTvArabicSizing(sized), sized, 'Plex TV sizing must be idempotent');
+});
+
+test('cli parseVideoFilename: truncates dot-delimited TV/anime filenames before SxxExx', () => {
+  const p1 = parseVideoFilename('/dl/Haikyu.S01E01.MULTi.1080p.BluRay.x265-KAF.mkv');
+  assert.strictEqual(p1.title, 'Haikyu');
+  assert.strictEqual(p1.type, 'series');
+  assert.strictEqual(p1.season, 1);
+  assert.strictEqual(p1.episode, 1);
+
+  const p2 = parseVideoFilename('/dl/[DKB] Haikyuu!! To the Top 2nd Season - S04E15 [1080p][H.265 10bit][Multi-Subs].mkv');
+  assert.strictEqual(p2.title, 'Haikyuu!! To the Top');
+  assert.strictEqual(p2.season, 4);
+  assert.strictEqual(p2.episode, 15);
+
+  const p3 = parseVideoFilename('/dl/[Tsundere-Raws] Haikyuu!! To the Top 2nd Season - 09 VOSTFR [WEBRIP 1080p].mkv');
+  assert.strictEqual(p3.title, 'Haikyuu!! To the Top');
+  assert.strictEqual(p3.episode, 9);
+
+  const p4 = parseVideoFilename('/dl/Interstellar.2014.PROPER.IMAX.1080p.BluRay.x265.mkv');
+  assert.strictEqual(p4.title, 'Interstellar 2014');
+  assert.strictEqual(p4.type, 'movie');
 });
 
 test('subsourceProvider & subdlProvider: matches absolute anime episode numbers (e.g. One Piece 1180)', () => {

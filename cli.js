@@ -115,24 +115,34 @@ function parseVideoFilename(videoPath) {
   let episode = null;
   let type = 'movie';
 
-  const seMatch = base.match(/[sS](\d{1,2})[eE](\d{1,2})|(\d{1,2})x(\d{1,2})/);
+  const seMatch = base.match(/[sS](\d{1,2})[eE](\d{1,4})|(\d{1,2})x(\d{1,4})/);
   if (seMatch) {
     type = 'series';
     season = parseInt(seMatch[1] || seMatch[3], 10);
     episode = parseInt(seMatch[2] || seMatch[4], 10);
   }
 
-  const epMatch = !seMatch && base.match(/(?: - |[ _][eE])(\d{1,3})(?:[vV]\d)?(?:[ _\.]|$)/);
+  const epMatch = !seMatch && base.match(/(?: - |[ _][eE])(\d{1,4})(?:[vV]\d)?(?:[ _.\[]|$)/);
   if (epMatch) {
     type = 'series';
     season = 1;
     episode = parseInt(epMatch[1], 10);
   }
 
-  let clean = base
+  let titleSource = base;
+  if (seMatch && typeof seMatch.index === 'number' && seMatch.index > 0) {
+    titleSource = base.substring(0, seMatch.index);
+  } else if (epMatch && typeof epMatch.index === 'number' && epMatch.index > 0) {
+    titleSource = base.substring(0, epMatch.index);
+  }
+
+  let clean = titleSource
     .replace(/[\[\(].*?[\]\)]/g, ' ')
-    .replace(/\b(1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|h264|x264|hevc|x265|aac|dts|yify|yts|rarbg|extended|unrated|repack|imax|remastered)\b/gi, ' ')
     .replace(/[._]/g, ' ')
+    .replace(/\b(?:\d+(?:st|nd|rd|th)\s+season|season\s+\d+)\b/gi, ' ')
+    .replace(/\b(1080p|720p|2160p|4k|bluray|bdrip|brrip|remux|web-dl|webrip|web|h264|x264|hevc|x265|aac|dts|multi|vostfr|dual|proper|yify|yts|rarbg|extended|unrated|repack|imax|remastered)\b/gi, ' ')
+    .replace(/[\s-]+$/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 
   const yearMatch = clean.match(/\b(19\d\d|20\d\d)\b/);
@@ -454,6 +464,22 @@ function findVideosInDir(rootDir) {
   return results;
 }
 
+function hasExistingDualSub(videoPath, sidecarPath) {
+  if (fs.existsSync(sidecarPath)) return true;
+  // Also recognize Radarr/Sonarr normalized .id.srt if it already carries Arabic + Indonesian text
+  const arrSidecar = path.join(
+    path.dirname(videoPath),
+    `${path.basename(videoPath, path.extname(videoPath))}.id.srt`
+  );
+  if (fs.existsSync(arrSidecar)) {
+    try {
+      const sample = fs.readFileSync(arrSidecar, 'utf8').slice(0, 8192);
+      if (/[\u0600-\u06FF]/.test(sample)) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
 async function processVideoFile(videoPath, opts = {}) {
   const {
     primaryLang = 'ara',
@@ -461,11 +487,12 @@ async function processVideoFile(videoPath, opts = {}) {
     force = false,
     offset = 0,
     noSync = false,
-    plexTv = false
+    plexTv = false,
+    cinemetaCache = null
   } = opts;
 
   const sidecarPath = getSidecarSrtPath(videoPath, primaryLang, secondaryLang);
-  if (!force && fs.existsSync(sidecarPath)) {
+  if (!force && hasExistingDualSub(videoPath, sidecarPath)) {
     console.log(`Skipping (dual subtitle already exists): ${path.basename(videoPath)}`);
     return { skipped: true, sidecarPath };
   }
@@ -477,7 +504,12 @@ async function processVideoFile(videoPath, opts = {}) {
   }
 
   const type = (parsed.season && parsed.episode) ? 'series' : parsed.type;
-  const results = await searchCinemeta(parsed.title, type);
+  const cacheKey = `${type}:${parsed.title.toLowerCase()}`;
+  let results = cinemetaCache && cinemetaCache.has(cacheKey) ? cinemetaCache.get(cacheKey) : null;
+  if (!results) {
+    results = await searchCinemeta(parsed.title, type);
+    if (cinemetaCache) cinemetaCache.set(cacheKey, results);
+  }
   if (!results || results.length === 0) {
     console.warn(`Could not resolve "${parsed.title}" on Cinemeta for ${path.basename(videoPath)}`);
     return { skipped: false, ok: false };
@@ -513,8 +545,9 @@ async function runFolderMode(dirPath, opts = {}) {
 
   let generated = 0;
   let skipped = 0;
+  const folderOpts = { ...opts, cinemetaCache: new Map() };
   for (const videoPath of videos) {
-    const res = await processVideoFile(videoPath, opts);
+    const res = await processVideoFile(videoPath, folderOpts);
     if (res.skipped) skipped++;
     else if (res.ok) generated++;
   }
