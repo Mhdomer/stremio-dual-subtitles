@@ -1114,6 +1114,8 @@ test('subsourceProvider & subdlProvider: matches absolute anime episode numbers 
   assert.strictEqual(matchesEpisodeMeta('[Zeilkun-3asq] Haikyuu!! S2 - 01 [720p][HorribleSubs]', 2, 1), true);
   assert.strictEqual(matchesEpisodeMeta('Haikyu!! S01 Complete', 4, 1), false);
   assert.strictEqual(matchesEpisodeMeta('Haikyu!! S02 Complete', 2, 1), true);
+  assert.strictEqual(matchesEpisodeMeta('Haikyu!! S04 Part 2', 4, 14), true);
+  assert.strictEqual(matchesEpisodeMeta('Haikyu - S04 (NF)', 4, 25), true);
 
   const animePack = [
     { entryName: '[Crunchyroll] One Piece - 1179.ass', isDirectory: false },
