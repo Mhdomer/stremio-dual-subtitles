@@ -3,7 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const readline = require('readline');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const os = require('os');
 
 // Determine dual-subtitles repo path dynamically across CachyOS and Debian
 const candidatePaths = [
@@ -82,6 +83,12 @@ function shiftSrt(srtText, offsetMs) {
   });
 }
 
+function resolveFfsubsyncBin() {
+  const localBin = path.join(os.homedir(), '.local', 'bin', 'ffsubsync');
+  if (fs.existsSync(localBin)) return localBin;
+  return 'ffsubsync';
+}
+
 function syncSubWithVideoAudio(srtText, videoPath) {
   if (!srtText || !videoPath || !fs.existsSync(videoPath)) return srtText;
   const rand = Math.random().toString(36).substring(7);
@@ -89,7 +96,7 @@ function syncSubWithVideoAudio(srtText, videoPath) {
   const tmpOut = path.join('/tmp', `dualsub_out_${Date.now()}_${rand}.srt`);
   try {
     fs.writeFileSync(tmpIn, srtText, 'utf8');
-    execSync(`ffsubsync "${videoPath}" -i "${tmpIn}" -o "${tmpOut}"`, { stdio: 'ignore', timeout: 180000 });
+    execFileSync(resolveFfsubsyncBin(), [videoPath, '-i', tmpIn, '-o', tmpOut], { stdio: 'ignore', timeout: 180000 });
     if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 100) {
       return fs.readFileSync(tmpOut, 'utf8');
     }

@@ -17,6 +17,11 @@ import subprocess
 import sys
 import urllib.request
 
+# Ensure user-local binaries (dualsub, ffsubsync, tv-audio) resolve when invoked by systemd
+LOCAL_BIN = os.path.expanduser("~/.local/bin")
+if LOCAL_BIN not in os.environ.get("PATH", "").split(os.pathsep):
+    os.environ["PATH"] = f"{LOCAL_BIN}{os.pathsep}{os.environ.get('PATH', '')}"
+
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".mov", ".avi"}
 SUB_EXTS = {".srt", ".ass", ".vtt"}
 HDD_ROOT = "/run/media/mhdomar/My HDD"
@@ -72,8 +77,6 @@ def collect_videos(target: str) -> list[str]:
 def detect_media_kind(target: str, videos: list[str], override: str) -> str:
     if override in ("movie", "series"):
         return override
-    if len(videos) > 1:
-        return "series"
     names_to_check = [os.path.basename(target)] + [os.path.basename(v) for v in videos]
     for name in names_to_check:
         if SERIES_RE.search(name):
