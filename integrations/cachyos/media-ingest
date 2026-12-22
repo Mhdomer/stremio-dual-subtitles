@@ -198,7 +198,8 @@ def refresh_media_servers(dry_run: bool) -> None:
         req = urllib.request.Request(
             "http://127.0.0.1:8096/Library/Refresh",
             method="POST",
-            headers={"X-Emby-Token": jf_token},
+            data=b"",
+            headers={"Authorization": f'MediaBrowser Token="{jf_token}"'},
         )
         try:
             with urllib.request.urlopen(req, timeout=8) as resp:
