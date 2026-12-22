@@ -246,7 +246,13 @@ async function interactiveWizard() {
   }
 }
 
-async function processDownload({ type, imdbId, name, season, episode, primaryLang, secondaryLang, releaseHint = '', videoPath = null, outputPath, offset = 0 }) {
+function applyPlexTvArabicSizing(srtText) {
+  if (!srtText) return srtText;
+  // Scale bold Arabic lines to match Latin Indonesian height 1:1 under Plex inlineass burn-in
+  return srtText.replace(/(?<!<font size="34">)<b>([\s\S]*?)<\/b>(?!<\/font>)/g, '<font size="34"><b>$1</b></font>');
+}
+
+async function processDownload({ type, imdbId, name, season, episode, primaryLang, secondaryLang, releaseHint = '', videoPath = null, outputPath, offset = 0, plexTv = false }) {
   const isSeries = Boolean(season && episode);
   const titleStr = isSeries 
     ? `${name} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` 
@@ -371,6 +377,10 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
       srt = shiftSrt(srt, offset * 1000);
     }
 
+    if (plexTv) {
+      srt = applyPlexTvArabicSizing(srt);
+    }
+
     let finalFile = outputPath;
     if (!finalFile) {
       if (videoPath) {
@@ -443,7 +453,8 @@ async function processVideoFile(videoPath, opts = {}) {
     secondaryLang = 'ind',
     force = false,
     offset = 0,
-    noSync = false
+    noSync = false,
+    plexTv = false
   } = opts;
 
   const sidecarPath = getSidecarSrtPath(videoPath, primaryLang, secondaryLang);
@@ -477,7 +488,8 @@ async function processVideoFile(videoPath, opts = {}) {
     releaseHint: parsed.releaseHint,
     videoPath: noSync ? null : videoPath,
     outputPath: sidecarPath,
-    offset
+    offset,
+    plexTv
   });
   return { skipped: false, ok: fs.existsSync(sidecarPath), sidecarPath };
 }
@@ -578,6 +590,7 @@ Options:
   -W, --watch <dir>       Watch folder continuously and auto-generate sidecar .srt files
   --force                 Overwrite existing sidecar .srt files in --folder/--watch mode
   --no-sync               Skip ffsubsync waveform alignment
+  --plex-tv               Wrap Arabic lines in <font size="34"> for Plex TV burn-in parity
   -s, --season <num>      Season number
   -e, --episode <num>     Episode number
   -r, --release <hint>    Video release hint (e.g. "1080p BluRay YIFY" or "hallowed")
@@ -604,6 +617,7 @@ Examples:
   let watchPath = null;
   let force = false;
   let noSync = false;
+  let plexTv = false;
   let season = null;
   let episode = null;
   let releaseHint = '';
@@ -623,6 +637,8 @@ Examples:
       force = true;
     } else if (args[i] === '--no-sync') {
       noSync = true;
+    } else if (args[i] === '--plex-tv') {
+      plexTv = true;
     } else if (args[i] === '-s' || args[i] === '--season') {
       season = args[++i];
     } else if (args[i] === '-e' || args[i] === '--episode') {
@@ -643,12 +659,12 @@ Examples:
   }
 
   if (watchPath) {
-    await runWatchMode(watchPath, { primaryLang, secondaryLang, force, offset, noSync });
+    await runWatchMode(watchPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv });
     return;
   }
 
   if (folderPath) {
-    await runFolderMode(folderPath, { primaryLang, secondaryLang, force, offset, noSync });
+    await runFolderMode(folderPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv });
     return;
   }
 
@@ -697,7 +713,8 @@ Examples:
     releaseHint,
     videoPath: noSync ? null : videoPath,
     outputPath: outputPath || (videoPath ? getSidecarSrtPath(videoPath, primaryLang, secondaryLang) : null),
-    offset
+    offset,
+    plexTv
   });
 }
 
@@ -709,5 +726,6 @@ module.exports = {
   parseVideoFilename,
   getSidecarSrtPath,
   isVideoFile,
-  findVideosInDir
+  findVideosInDir,
+  applyPlexTvArabicSizing
 };

@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""NVMe-first media ingest pipeline for CachyOS (qBittorrent hook + manual CLI).
+
+Runs on finished downloads before relocating to the 3TB external HDD:
+  1. DualSub (SubDL -> SubSource -> Hybrid -> OpenSubtitles + ffsubsync + Plex TV sizing)
+  2. tv-audio (adds default Stereo AAC track on NVMe, verified via ffprobe)
+  3. Copy (or --move) video + .srt sidecars to /run/media/mhdomar/My HDD/{Movies,tv series-anime}
+  4. Refresh Plex and Jellyfin libraries
+"""
+
+import argparse
+import datetime
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".mov", ".avi"}
+SUB_EXTS = {".srt", ".ass", ".vtt"}
+HDD_ROOT = "/run/media/mhdomar/My HDD"
+HDD_MOVIES = os.path.join(HDD_ROOT, "Movies")
+HDD_SERIES = os.path.join(HDD_ROOT, "tv series-anime")
+
+DUALSUB_BIN = os.path.expanduser("~/.local/bin/dualsub")
+TV_AUDIO_BIN = os.path.expanduser("~/.local/bin/tv-audio")
+PLEX_TOKEN_FILE = os.path.expanduser("~/.config/tv-audio/plex.token")
+JELLYFIN_TOKEN_FILE = os.path.expanduser("~/.config/media-ingest/jellyfin.token")
+LOG_FILE = os.path.expanduser("~/.local/state/media-ingest.log")
+
+SERIES_RE = re.compile(
+    r"(?:^|[\s._-])(?:s\d{1,2}[\s._-]*e\d{1,4}|\d{1,2}x\d{1,4}|season[\s._-]*\d+|episode[\s._-]*\d+|e\d{2,4})(?:$|[\s._-])",
+    re.IGNORECASE,
+)
+
+
+def log(msg: str) -> None:
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{stamp}] {msg}"
+    print(line, flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def is_video(path: str) -> bool:
+    base = os.path.basename(path)
+    if base.startswith(".") or ".aac.tmp." in base:
+        return False
+    if re.search(r"\bsample\b", base, re.IGNORECASE):
+        return False
+    return os.path.splitext(base)[1].lower() in VIDEO_EXTS
+
+
+def collect_videos(target: str) -> list[str]:
+    if os.path.isfile(target):
+        return [target] if is_video(target) else []
+    found = []
+    for dp, dirs, names in sorted(os.walk(target)):
+        dirs[:] = [d for d in sorted(dirs) if not d.startswith(".") and d != "@eaDir"]
+        for name in sorted(names):
+            full = os.path.join(dp, name)
+            if is_video(full):
+                found.append(full)
+    return found
+
+
+def detect_media_kind(target: str, videos: list[str], override: str) -> str:
+    if override in ("movie", "series"):
+        return override
+    if len(videos) > 1:
+        return "series"
+    names_to_check = [os.path.basename(target)] + [os.path.basename(v) for v in videos]
+    for name in names_to_check:
+        if SERIES_RE.search(name):
+            return "series"
+    return "movie"
+
+
+def run_step(cmd: list[str], label: str, dry_run: bool) -> bool:
+    if dry_run:
+        log(f"DRY-RUN {label}: {' '.join(cmd)}")
+        return True
+    log(f"Running {label}: {' '.join(cmd)}")
+    proc = subprocess.run(cmd)
+    if proc.returncode != 0:
+        log(f"WARN {label} exited with code {proc.returncode}")
+        return False
+    return True
+
+
+def copy_verified(src: str, dst: str, dry_run: bool) -> bool:
+    if os.path.abspath(src) == os.path.abspath(dst):
+        return True
+    if dry_run:
+        log(f"DRY-RUN copy: {src} -> {dst}")
+        return True
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp_dst = dst + ".part"
+    shutil.copy2(src, tmp_dst)
+    if os.path.getsize(tmp_dst) != os.path.getsize(src):
+        os.remove(tmp_dst)
+        raise RuntimeError(f"size mismatch copying {os.path.basename(src)}")
+    os.replace(tmp_dst, dst)
+    return True
+
+
+def transfer_to_hdd(target: str, videos: list[str], kind: str, move: bool, dry_run: bool) -> bool:
+    abs_target = os.path.abspath(target)
+    if abs_target.startswith(HDD_ROOT):
+        log("Source is already on 3TB HDD; skipping relocation.")
+        return True
+
+    dest_root = HDD_SERIES if kind == "series" else HDD_MOVIES
+    if not os.path.isdir(dest_root):
+        log(f"3TB HDD destination not mounted ({dest_root}); keeping files on NVMe.")
+        return False
+
+    transferred_sources = []
+    if os.path.isfile(abs_target):
+        parent = os.path.dirname(abs_target)
+        base_stem = os.path.splitext(os.path.basename(abs_target))[0]
+        files_to_copy = [abs_target]
+        for sibling in sorted(os.listdir(parent)):
+            sib_path = os.path.join(parent, sibling)
+            if os.path.isfile(sib_path) and sibling.startswith(base_stem) and os.path.splitext(sibling)[1].lower() in SUB_EXTS:
+                files_to_copy.append(sib_path)
+
+        folder_name = base_stem if kind == "movie" else os.path.basename(parent)
+        dest_dir = os.path.join(dest_root, folder_name) if kind == "movie" else dest_root
+        for src_file in files_to_copy:
+            dst_file = os.path.join(dest_dir, os.path.basename(src_file))
+            copy_verified(src_file, dst_file, dry_run)
+            transferred_sources.append(src_file)
+    else:
+        dest_dir = os.path.join(dest_root, os.path.basename(abs_target))
+        for dp, dirs, names in sorted(os.walk(abs_target)):
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith(".")]
+            rel = os.path.relpath(dp, abs_target)
+            for name in sorted(names):
+                src_file = os.path.join(dp, name)
+                ext = os.path.splitext(name)[1].lower()
+                if is_video(src_file) or ext in SUB_EXTS:
+                    out_dir = dest_dir if rel == "." else os.path.join(dest_dir, rel)
+                    dst_file = os.path.join(out_dir, name)
+                    copy_verified(src_file, dst_file, dry_run)
+                    transferred_sources.append(src_file)
+
+    log(f"Synced {len(transferred_sources)} file(s) to {dest_root} ({'move' if move else 'copy'} mode).")
+
+    if move and not dry_run and transferred_sources:
+        if os.path.isfile(abs_target):
+            for src_file in transferred_sources:
+                if os.path.exists(src_file):
+                    os.remove(src_file)
+        else:
+            shutil.rmtree(abs_target)
+        log(f"Removed NVMe source after verified transfer: {abs_target}")
+
+    return True
+
+
+def refresh_media_servers(dry_run: bool) -> None:
+    if dry_run:
+        log("DRY-RUN refresh Plex (sections 1, 2) and Jellyfin")
+        return
+
+    # Refresh Plex if token exists and server is running
+    plex_token = os.environ.get("PLEX_TOKEN", "").strip()
+    if not plex_token and os.path.isfile(PLEX_TOKEN_FILE):
+        with open(PLEX_TOKEN_FILE, "r", encoding="utf-8") as fh:
+            plex_token = fh.read().strip()
+
+    if plex_token:
+        for sec in (1, 2):
+            url = f"http://127.0.0.1:32400/library/sections/{sec}/refresh?X-Plex-Token={plex_token}"
+            try:
+                with urllib.request.urlopen(url, timeout=8) as resp:
+                    if resp.status == 200:
+                        log(f"Plex section {sec} refreshed (HTTP 200)")
+            except Exception as exc:
+                log(f"Plex section {sec} refresh skipped: {exc}")
+
+    # Refresh Jellyfin if token is configured
+    jf_token = os.environ.get("JELLYFIN_API_KEY", "").strip()
+    if not jf_token and os.path.isfile(JELLYFIN_TOKEN_FILE):
+        with open(JELLYFIN_TOKEN_FILE, "r", encoding="utf-8") as fh:
+            jf_token = fh.read().strip()
+
+    if jf_token:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8096/Library/Refresh",
+            method="POST",
+            headers={"X-Emby-Token": jf_token},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                log(f"Jellyfin library refresh triggered (HTTP {resp.status})")
+        except Exception as exc:
+            log(f"Jellyfin refresh skipped: {exc}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="NVMe-first media ingest: DualSub + ffsubsync + tv-audio + 3TB HDD copy/move + Plex/Jellyfin refresh."
+    )
+    parser.add_argument("path", help="Finished video file or folder (e.g. qBittorrent %%F)")
+    parser.add_argument("--type", choices=("auto", "movie", "series"), default="auto")
+    parser.add_argument("--move", action="store_true", help="Delete NVMe source after verified HDD copy (avoid while seeding)")
+    parser.add_argument("--no-move", action="store_true", help="Keep files on NVMe (skip HDD transfer)")
+    parser.add_argument("--no-subs", action="store_true", help="Skip DualSub subtitle fetch/sync")
+    parser.add_argument("--no-audio", action="store_true", help="Skip tv-audio Stereo AAC check/conversion")
+    parser.add_argument("--no-plex-tv", action="store_true", help="Do not add <font size=34> Plex TV Arabic sizing")
+    parser.add_argument("--no-sync", action="store_true", help="Skip ffsubsync waveform alignment")
+    parser.add_argument("-n", "--dry-run", action="store_true", help="Show planned pipeline actions without modifying files")
+    args = parser.parse_args()
+
+    target = os.path.abspath(args.path)
+    if not os.path.exists(target):
+        log(f"Path not found: {target}")
+        return 1
+
+    videos = collect_videos(target)
+    if not videos:
+        log(f"No video files found in {target}; skipping non-media torrent.")
+        return 0
+
+    kind = detect_media_kind(target, videos, args.type)
+    log(f"=== media-ingest start ({kind}, {len(videos)} video(s)): {target} ===")
+
+    # 1. Dual subtitles + ffsubsync waveform alignment (on NVMe)
+    if not args.no_subs and os.path.exists(DUALSUB_BIN):
+        sub_cmd = [DUALSUB_BIN]
+        if os.path.isfile(target):
+            sub_cmd += ["-V", target]
+        else:
+            sub_cmd += ["--folder", target]
+        if not args.no_plex_tv:
+            sub_cmd.append("--plex-tv")
+        if args.no_sync:
+            sub_cmd.append("--no-sync")
+        run_step(sub_cmd, "dualsub", args.dry_run)
+
+    # 2. Stereo AAC TV audio compatibility check/conversion (on NVMe)
+    if not args.no_audio and os.path.exists(TV_AUDIO_BIN):
+        audio_cmd = [TV_AUDIO_BIN, "--no-refresh", target]
+        run_step(audio_cmd, "tv-audio", args.dry_run)
+
+    # 3. Copy or move finished files + .srt sidecars to 3TB HDD
+    if not args.no_move:
+        try:
+            transfer_to_hdd(target, videos, kind, move=args.move, dry_run=args.dry_run)
+        except Exception as exc:
+            log(f"ERROR transferring to HDD: {exc}")
+            return 1
+
+    # 4. Refresh Plex and Jellyfin libraries
+    refresh_media_servers(args.dry_run)
+    log(f"=== media-ingest complete: {os.path.basename(target)} ===")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

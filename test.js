@@ -40,7 +40,8 @@ const {
 const {
   getSidecarSrtPath,
   isVideoFile,
-  findVideosInDir
+  findVideosInDir,
+  applyPlexTvArabicSizing
 } = require('./cli');
 
 const {
@@ -1073,6 +1074,12 @@ test('cli folder helpers: sidecar path and video file filter', () => {
   assert.strictEqual(isVideoFile('/media/Show.S01E01.srt'), false);
   assert.strictEqual(isVideoFile('/media/.hidden.mp4'), false);
   assert.deepStrictEqual(findVideosInDir('/nonexistent-dualsub-path-12345'), []);
+
+  const sampleSrt = "1\n00:00:01,000 --> 00:00:03,000\n<b>مرحبا</b>\n› <i><font color='#94a3b8'>Halo</font></i>\n";
+  const sized = applyPlexTvArabicSizing(sampleSrt);
+  assert.ok(sized.includes('<font size="34"><b>مرحبا</b></font>'), 'Arabic line should be wrapped in font size 34');
+  assert.ok(sized.includes("<font color='#94a3b8'>Halo</font>"), 'Indonesian line must remain unchanged');
+  assert.strictEqual(applyPlexTvArabicSizing(sized), sized, 'Plex TV sizing must be idempotent');
 });
 
 test('subsourceProvider & subdlProvider: matches absolute anime episode numbers (e.g. One Piece 1180)', () => {
