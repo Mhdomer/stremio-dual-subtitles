@@ -18,6 +18,7 @@ const repoPath = candidatePaths.find(p => fs.existsSync(path.join(p, 'addon.js')
 require('dotenv').config({ path: path.join(repoPath, '.env') });
 
 const { generateDynamicSubtitle, _test } = require(path.join(repoPath, 'addon.js'));
+const { normalizeLanguageCode } = require(path.join(repoPath, 'encoding.js'));
 const { fetchSubDLDualSubtitles } = require(path.join(repoPath, 'lib/subdlProvider.js'));
 const { fetchSubSourceDualSubtitles } = require(path.join(repoPath, 'lib/subsourceProvider.js'));
 const { debugServer } = require(path.join(repoPath, 'lib/debug.js'));
@@ -269,7 +270,59 @@ function applyPlexTvArabicSizing(srtText) {
   return srtText.replace(/(?<!<font size="34">)<b>([\s\S]*?)<\/b>(?!<\/font>)/g, '<font size="34"><b>$1</b></font>');
 }
 
-async function processDownload({ type, imdbId, name, season, episode, primaryLang, secondaryLang, releaseHint = '', videoPath = null, outputPath, offset = 0, plexTv = false }) {
+function getPrimarySidecarSrtPath(videoPath, primaryLang = 'ara') {
+  const videoDir = path.dirname(videoPath);
+  const videoBase = path.basename(videoPath, path.extname(videoPath));
+  const langTag = normalizeLanguageCode(primaryLang) || primaryLang;
+  return path.join(videoDir, `${videoBase}.${langTag}.srt`);
+}
+
+function derivePrimaryOutputPath(dualOutputPath, primaryLang = 'ara', secondaryLang = 'ind') {
+  const langTag = normalizeLanguageCode(primaryLang) || primaryLang;
+  const dualSuffix = `.${primaryLang}.${secondaryLang}.srt`;
+  if (dualOutputPath.toLowerCase().endsWith(dualSuffix.toLowerCase())) {
+    return dualOutputPath.slice(0, -dualSuffix.length) + `.${langTag}.srt`;
+  }
+  if (dualOutputPath.toLowerCase().endsWith('.srt')) {
+    return dualOutputPath.slice(0, -4) + `.${langTag}.srt`;
+  }
+  return `${dualOutputPath}.${langTag}.srt`;
+}
+
+function extractPrimaryFromDualSrt(dualSrt) {
+  if (!dualSrt || !_test) return null;
+  const cues = _test.parseSrt(dualSrt);
+  if (!cues || cues.length === 0) return null;
+  const primaryCues = [];
+  for (const cue of cues) {
+    const lines = String(cue.text || '').split('\n');
+    const kept = [];
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('\u203a') || /<font\s+color=['"]#94a3b8['"]/i.test(line)) {
+        continue;
+      }
+      const cleaned = line
+        .replace(/<font\s+size="34">/gi, '')
+        .replace(/<\/font>/gi, '')
+        .replace(/<\/?b>/gi, '')
+        .trim();
+      if (cleaned) kept.push(cleaned);
+    }
+    if (kept.length > 0) {
+      primaryCues.push({
+        id: String(primaryCues.length + 1),
+        startTime: cue.startTime,
+        endTime: cue.endTime,
+        text: kept.join('\n')
+      });
+    }
+  }
+  return primaryCues.length > 0 ? _test.formatSrt(primaryCues) : null;
+}
+
+async function processDownload({ type, imdbId, name, season, episode, primaryLang, secondaryLang, releaseHint = '', videoPath = null, outputPath, offset = 0, plexTv = false, alsoPrimary = false, skipDualWrite = false }) {
   const isSeries = Boolean(season && episode);
   const titleStr = isSeries 
     ? `${name} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` 
@@ -364,11 +417,13 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
     }
 
     // 4. Waveform Audio Synchronization via ffsubsync if video file is present
+    let primarySrt = null;
     if (videoPath && fs.existsSync(videoPath)) {
       if (rawAr && rawId && _test) {
         console.log(`Synchronizing raw tracks against video audio waveform via ffsubsync...`);
         const syncedAr = syncSubWithVideoAudio(rawAr, videoPath);
         const syncedId = syncSubWithVideoAudio(rawId, videoPath);
+        primarySrt = syncedAr;
         const arParsed = _test.parseSrt(syncedAr);
         const idParsed = _test.parseSrt(syncedId);
         if (arParsed && idParsed) {
@@ -385,13 +440,21 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
       } else {
         console.log(`Synchronizing dual subtitle against video audio waveform via ffsubsync...`);
         srt = syncSubWithVideoAudio(srt, videoPath);
+        if (alsoPrimary) {
+          primarySrt = extractPrimaryFromDualSrt(srt);
+        }
         providerSource += ` + Waveform Audio Sync`;
       }
+    } else if (alsoPrimary) {
+      primarySrt = rawAr || extractPrimaryFromDualSrt(srt);
     }
 
     if (offset && !isNaN(offset)) {
       console.log(`Applying offset of ${offset > 0 ? '+' : ''}${offset}s...`);
       srt = shiftSrt(srt, offset * 1000);
+      if (primarySrt) {
+        primarySrt = shiftSrt(primarySrt, offset * 1000);
+      }
     }
 
     if (plexTv) {
@@ -410,9 +473,20 @@ async function processDownload({ type, imdbId, name, season, episode, primaryLan
       }
     }
 
-    fs.writeFileSync(finalFile, srt, 'utf8');
-    console.log(`\nSUCCESS: Dual subtitle generated and synced via ${providerSource}!`);
-    console.log(`Saved file: ${finalFile}`);
+    if (!skipDualWrite) {
+      fs.writeFileSync(finalFile, srt, 'utf8');
+      console.log(`\nSUCCESS: Dual subtitle generated and synced via ${providerSource}!`);
+      console.log(`Saved file: ${finalFile}`);
+    }
+
+    if (alsoPrimary && primarySrt && primarySrt.trim().length > 0) {
+      const primaryFile = (videoPath && !outputPath)
+        ? getPrimarySidecarSrtPath(videoPath, primaryLang)
+        : derivePrimaryOutputPath(finalFile, primaryLang, secondaryLang);
+      const cleanPrimary = primarySrt.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+      fs.writeFileSync(primaryFile, cleanPrimary, 'utf8');
+      console.log(`Saved standalone [${primaryLang.toUpperCase()}] file: ${primaryFile}`);
+    }
   } catch (err) {
     console.error(`\nFailed to sync dual subtitles:`, err.message);
   }
@@ -488,13 +562,17 @@ async function processVideoFile(videoPath, opts = {}) {
     offset = 0,
     noSync = false,
     plexTv = false,
+    alsoPrimary = false,
     cinemetaCache = null
   } = opts;
 
   const sidecarPath = getSidecarSrtPath(videoPath, primaryLang, secondaryLang);
-  if (!force && hasExistingDualSub(videoPath, sidecarPath)) {
-    console.log(`Skipping (dual subtitle already exists): ${path.basename(videoPath)}`);
-    return { skipped: true, sidecarPath };
+  const primarySidecarPath = alsoPrimary ? getPrimarySidecarSrtPath(videoPath, primaryLang) : null;
+  const hasDual = hasExistingDualSub(videoPath, sidecarPath);
+  const hasPrimary = !alsoPrimary || fs.existsSync(primarySidecarPath);
+  if (!force && hasDual && hasPrimary) {
+    console.log(`Skipping (subtitle sidecars already exist): ${path.basename(videoPath)}`);
+    return { skipped: true, sidecarPath, primarySidecarPath };
   }
 
   const parsed = parseVideoFilename(videoPath);
@@ -516,6 +594,7 @@ async function processVideoFile(videoPath, opts = {}) {
   }
 
   const resolved = results[0];
+  const skipDualWrite = !force && hasDual;
   await processDownload({
     type,
     imdbId: resolved.id.replace(/^tt/, ''),
@@ -528,9 +607,12 @@ async function processVideoFile(videoPath, opts = {}) {
     videoPath: noSync ? null : videoPath,
     outputPath: sidecarPath,
     offset,
-    plexTv
+    plexTv,
+    alsoPrimary,
+    skipDualWrite
   });
-  return { skipped: false, ok: fs.existsSync(sidecarPath), sidecarPath };
+  const ok = skipDualWrite ? fs.existsSync(primarySidecarPath) : fs.existsSync(sidecarPath);
+  return { skipped: false, ok, sidecarPath, primarySidecarPath };
 }
 
 async function runFolderMode(dirPath, opts = {}) {
@@ -596,7 +678,10 @@ async function runWatchMode(dirPath, opts = {}) {
     setInterval(() => {
       for (const videoPath of findVideosInDir(absDir)) {
         const sidecar = getSidecarSrtPath(videoPath, opts.primaryLang, opts.secondaryLang);
-        if (!fs.existsSync(sidecar)) scheduleVideo(videoPath);
+        const primarySidecar = opts.alsoPrimary ? getPrimarySidecarSrtPath(videoPath, opts.primaryLang) : null;
+        if (!hasExistingDualSub(videoPath, sidecar) || (primarySidecar && !fs.existsSync(primarySidecar))) {
+          scheduleVideo(videoPath);
+        }
       }
     }, 15000);
   }
@@ -631,6 +716,7 @@ Options:
   --force                 Overwrite existing sidecar .srt files in --folder/--watch mode
   --no-sync               Skip ffsubsync waveform alignment
   --plex-tv               Wrap Arabic lines in <font size="34"> for Plex TV burn-in parity
+  --also-primary          Also save standalone synced primary-language sidecar (e.g. .ar.srt)
   -s, --season <num>      Season number
   -e, --episode <num>     Episode number
   -r, --release <hint>    Video release hint (e.g. "1080p BluRay YIFY" or "hallowed")
@@ -658,6 +744,7 @@ Examples:
   let force = false;
   let noSync = false;
   let plexTv = false;
+  let alsoPrimary = false;
   let season = null;
   let episode = null;
   let releaseHint = '';
@@ -679,6 +766,8 @@ Examples:
       noSync = true;
     } else if (args[i] === '--plex-tv') {
       plexTv = true;
+    } else if (args[i] === '--also-primary' || args[i] === '--also-ar') {
+      alsoPrimary = true;
     } else if (args[i] === '-s' || args[i] === '--season') {
       season = args[++i];
     } else if (args[i] === '-e' || args[i] === '--episode') {
@@ -699,12 +788,12 @@ Examples:
   }
 
   if (watchPath) {
-    await runWatchMode(watchPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv });
+    await runWatchMode(watchPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv, alsoPrimary });
     return;
   }
 
   if (folderPath) {
-    await runFolderMode(folderPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv });
+    await runFolderMode(folderPath, { primaryLang, secondaryLang, force, offset, noSync, plexTv, alsoPrimary });
     return;
   }
 
@@ -754,7 +843,8 @@ Examples:
     videoPath: noSync ? null : videoPath,
     outputPath: outputPath || (videoPath ? getSidecarSrtPath(videoPath, primaryLang, secondaryLang) : null),
     offset,
-    plexTv
+    plexTv,
+    alsoPrimary
   });
 }
 
@@ -765,6 +855,9 @@ if (require.main === module) {
 module.exports = {
   parseVideoFilename,
   getSidecarSrtPath,
+  getPrimarySidecarSrtPath,
+  derivePrimaryOutputPath,
+  extractPrimaryFromDualSrt,
   isVideoFile,
   findVideosInDir,
   applyPlexTvArabicSizing

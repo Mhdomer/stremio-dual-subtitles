@@ -40,6 +40,9 @@ const {
 const {
   parseVideoFilename,
   getSidecarSrtPath,
+  getPrimarySidecarSrtPath,
+  derivePrimaryOutputPath,
+  extractPrimaryFromDualSrt,
   isVideoFile,
   findVideosInDir,
   applyPlexTvArabicSizing
@@ -1081,6 +1084,50 @@ test('cli folder helpers: sidecar path and video file filter', () => {
   assert.ok(sized.includes('<font size="34"><b>مرحبا</b></font>'), 'Arabic line should be wrapped in font size 34');
   assert.ok(sized.includes("<font color='#94a3b8'>Halo</font>"), 'Indonesian line must remain unchanged');
   assert.strictEqual(applyPlexTvArabicSizing(sized), sized, 'Plex TV sizing must be idempotent');
+});
+
+test('cli standalone primary sidecar helpers: path derivation and dual fallback extraction', () => {
+  assert.strictEqual(
+    getPrimarySidecarSrtPath('/media/Movies/Interstellar.2014.1080p.mkv', 'ara'),
+    '/media/Movies/Interstellar.2014.1080p.ar.srt'
+  );
+  assert.strictEqual(
+    getPrimarySidecarSrtPath('/media/Movies/Interstellar.2014.1080p.mkv', 'eng'),
+    '/media/Movies/Interstellar.2014.1080p.en.srt'
+  );
+  assert.strictEqual(
+    derivePrimaryOutputPath('/tmp/Interstellar.ara.ind.srt', 'ara', 'ind'),
+    '/tmp/Interstellar.ar.srt'
+  );
+  assert.strictEqual(
+    derivePrimaryOutputPath('/tmp/custom_out.srt', 'ara', 'ind'),
+    '/tmp/custom_out.ar.srt'
+  );
+
+  const dualSample = [
+    '1',
+    '00:00:01,000 --> 00:00:03,000',
+    "<font size=\"34\"><b>مرحبا بك</b></font>",
+    "› <i><font color='#94a3b8'>Selamat datang</font></i>",
+    '',
+    '2',
+    '00:00:04,000 --> 00:00:06,000',
+    "› <i><font color='#94a3b8'>Indonesian-only cue</font></i>",
+    '',
+    '3',
+    '00:00:07,000 --> 00:00:09,000',
+    '<b>كيف حالك؟</b>',
+    "› <i><font color='#94a3b8'>Apa kabar?</font></i>",
+    ''
+  ].join('\n');
+
+  const extracted = extractPrimaryFromDualSrt(dualSample);
+  assert.ok(extracted, 'extractPrimaryFromDualSrt should return valid SRT');
+  const parsed = parseSrt(extracted);
+  assert.strictEqual(parsed.length, 2, 'Indonesian-only cue must be dropped');
+  assert.strictEqual(parsed[0].text, 'مرحبا بك');
+  assert.strictEqual(parsed[1].text, 'كيف حالك؟');
+  assert.ok(!extracted.includes('#94a3b8') && !extracted.includes('<b>') && !extracted.includes('size="34"'));
 });
 
 test('cli parseVideoFilename: truncates dot-delimited TV/anime filenames before SxxExx', () => {
